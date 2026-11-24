@@ -25,6 +25,44 @@ resource "aws_s3_bucket" "this" {
   tags   = local.tags
 }
 
+resource "aws_s3_bucket_versioning" "this" {
+  count  = var.environment == "prod" ? 1 : 0
+  bucket = aws_s3_bucket.this.id
+
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_lifecycle_configuration" "this" {
+  count  = var.environment == "prod" ? 1 : 0
+  bucket = aws_s3_bucket.this.id
+
+  depends_on = [aws_s3_bucket_versioning.this]
+
+  rule {
+    id     = "expire-noncurrent-versions"
+    status = "Enabled"
+    filter {}
+
+    noncurrent_version_expiration {
+      noncurrent_days = 30
+    }
+  }
+
+  rule {
+    id     = "expire-current-json-versions"
+    status = "Enabled"
+    filter {
+      prefix = "public/current.json"
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = 1
+    }
+  }
+}
+
 resource "aws_s3_bucket_public_access_block" "this" {
   bucket                  = aws_s3_bucket.this.id
   block_public_acls       = true
