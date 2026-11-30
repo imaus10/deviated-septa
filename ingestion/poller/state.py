@@ -253,14 +253,18 @@ class ObservationsDB:
         ).fetchall()
         return {rid: sd for rid, sd in rows}
 
-    def export_day(self, service_date) -> list[tuple]:
-        """Full rows for a service date (used by the parquet archive pass)."""
+    def iter_day(self, service_date):
+        """Stream full rows for a service date without materializing the day."""
         return self.conn.execute(
             "SELECT trip_id, stop_sequence, service_date, route_id, stop_id, "
             "  delay_seconds, category, vehicle_id, predicted_time, poll_timestamp "
             "FROM observations WHERE service_date = ?",
             (to_iso_date(service_date),),
-        ).fetchall()
+        )
+
+    def export_day(self, service_date) -> list[tuple]:
+        """Full rows for a service date (kept for small callers/tests)."""
+        return list(self.iter_day(service_date))
 
     def delete_service_date(self, service_date, batch=50000) -> int:
         """Drop all rows for a service date in batches (commits between chunks).

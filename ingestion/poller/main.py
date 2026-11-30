@@ -25,6 +25,7 @@ import gzip
 import sys
 import time
 from datetime import datetime, timezone
+from itertools import chain
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -64,7 +65,7 @@ def _eastern_today() -> str:
 
 
 def _archive_elapsed_dates(db, present, stats=None) -> None:
-    """Archive elapsed store dates once they've gone quiet (capture-all).
+    """Archive at most one elapsed store date per run once it has gone quiet.
 
     A date is archived only after it has been absent from the feed for
     ARCHIVE_QUIET_WINDOW_MINUTES (its store max poll is that old), so the full
@@ -120,13 +121,17 @@ def _archive_elapsed_dates(db, present, stats=None) -> None:
                 flush=True,
             )
             continue
-        rows = db.export_day(sd)
-        if not rows:
+        rows = db.iter_day(sd)
+        first = next(rows, None)
+        if first is None:
             continue
-        path = archives.write_observations(rows, str(obs_dir), as_of_poll=max_poll)
+        path = archives.write_observations(
+            chain((first,), rows), str(obs_dir), as_of_poll=max_poll
+        )
         if s3.upload(key, path):
             path.unlink()
             print(f"  [archive] {key} uploaded (as_of_poll={max_poll})", flush=True)
+        break
 
 
 def _existing_registry(key: str) -> dict:

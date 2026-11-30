@@ -50,6 +50,12 @@ class TestWriteObservations:
         with pytest.raises(ValueError):
             archives.write_observations([], tmp_path / "observations")
 
+    def test_write_observations_accepts_iterator(self, tmp_path):
+        p = archives.write_observations(
+            iter(_obs_rows()), tmp_path / "observations"
+        )
+        assert archives.read_observation(p).num_rows == 2
+
     def test_service_date_from_first_row(self, tmp_path):
         rows = _obs_rows()
         rows[1] = ("t101", 2, "2026-08-28", "78", "5678", -80, "early", None, None, 1724800100)
@@ -84,7 +90,7 @@ class TestReadArchiveMeta:
 
 
 class TestStreaming:
-    N = 2 * archives.ROW_GROUP_SIZE + 500  # 400,500 rows -> 3 row groups
+    N = 2 * archives.OBSERVATION_BATCH_SIZE + 500
 
     def _write_many(self, tmp_path):
         dirname = tmp_path / "observations"
@@ -94,7 +100,7 @@ class TestStreaming:
         p = self._write_many(tmp_path)
         m = pq.ParquetFile(p).metadata
         assert m.num_row_groups == 3
-        assert [m.row_group(i).num_rows for i in range(3)] == [archives.ROW_GROUP_SIZE] * 2 + [500]
+        assert [m.row_group(i).num_rows for i in range(3)] == [archives.OBSERVATION_BATCH_SIZE] * 2 + [500]
 
     def test_row_groups_use_zstd(self, tmp_path):
         p = self._write_many(tmp_path)
@@ -106,7 +112,7 @@ class TestStreaming:
         p = self._write_many(tmp_path)
         batches = list(archives.stream_observation(p))
         assert sum(b.num_rows for b in batches) == self.N
-        assert all(b.num_rows <= archives.STREAM_BATCH_SIZE for b in batches)
+        assert all(b.num_rows <= archives.OBSERVATION_BATCH_SIZE for b in batches)
 
     def test_stream_reads_via_filesystem(self, tmp_path):
         p = archives.write_observations(_obs_rows(), tmp_path / "observations")

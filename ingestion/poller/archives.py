@@ -22,10 +22,10 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 # Write/read chunk size for observations. Row groups bound decompressed memory
-# during streaming reads (a 1 GB Pi restores date-by-date), so each archive is
-# split into ~200K-row groups and streamed one at a time over S3 range reads.
-ROW_GROUP_SIZE = 200_000
-STREAM_BATCH_SIZE = ROW_GROUP_SIZE
+# during streaming reads/writes (a 1 GB Pi archives and restores date-by-date),
+# so each archive is split into ~100K-row groups and streamed one at a time over
+# S3 range reads.
+OBSERVATION_BATCH_SIZE = 100_000
 
 # Tuples come from ObservationsDB.export_day() in this exact column order.
 OBSERVATION_COLUMNS = (
@@ -57,30 +57,70 @@ OBSERVATION_SCHEMA = pa.schema(
 )
 
 
+def _observation_batch(cols) -> pa.RecordBatch:
+    arrays = [
+        pa.array(values, type=OBSERVATION_SCHEMA.field(i).type)
+        for i, values in enumerate(cols)
+    ]
+    return pa.RecordBatch.from_arrays(arrays, schema=OBSERVATION_SCHEMA)
+
+
 def write_observations(rows, observations_dir, as_of_poll=None) -> Path:
     """Write raw observation rows for one service date to parquet.
 
-    `rows` are tuples from ObservationsDB.export_day() (empty rows raise).
-    `as_of_poll` (unix ts) is stored in the parquet footer metadata so callers
-    can tell whether a later overwrite captured newer rows. Returns the
-    written path, atomically (tmp + rename).
+    `rows` is any iterable of tuples from ObservationsDB.iter_day/export_day
+    (empty rows raise). Rows are consumed in bounded batches, so a large date
+    never materializes as one Arrow table. `as_of_poll` (unix ts) is stored in
+    the parquet footer metadata so callers can tell whether a later overwrite
+    captured newer rows. Returns the written path, atomically (tmp + rename).
     """
-    if not rows:
-        raise ValueError("cannot write an empty observations archive")
-    service_date = str(rows[0][2])
-    col_values = list(zip(*rows))
-    table = pa.Table.from_arrays(
-        [
-            pa.array(v, type=OBSERVATION_SCHEMA.field(i).type)
-            for i, v in enumerate(col_values)
-        ],
-        schema=OBSERVATION_SCHEMA,
-    )
+    iterator = iter(rows)
+    try:
+        first = next(iterator)
+    except StopIteration:
+        raise ValueError("cannot write an empty observations archive") from None
+
+    service_date = str(first[2])
+    filename = f"{service_date}.parquet"
+    d = Path(observations_dir)
+    d.mkdir(parents=True, exist_ok=True)
+    out = d / filename
+    tmp = d / f".{filename}.tmp"
+    schema = OBSERVATION_SCHEMA
     if as_of_poll is not None:
-        table = table.replace_schema_metadata(
-            {**(table.schema.metadata or {}), b"as_of_poll": str(int(as_of_poll)).encode()}
+        schema = schema.with_metadata(
+            {**(schema.metadata or {}), b"as_of_poll": str(int(as_of_poll)).encode()}
         )
-    return _atomic_write(table, observations_dir, f"{service_date}.parquet")
+
+    cols = [[] for _ in OBSERVATION_SCHEMA]
+    for i, value in enumerate(first):
+        cols[i].append(value)
+    count = 1
+
+    try:
+        with pq.ParquetWriter(
+            tmp, schema, compression="zstd", write_page_checksum=True
+        ) as writer:
+            for row in iterator:
+                for i, value in enumerate(row):
+                    cols[i].append(value)
+                count += 1
+                if count % OBSERVATION_BATCH_SIZE == 0:
+                    writer.write_batch(
+                        _observation_batch(cols),
+                        row_group_size=OBSERVATION_BATCH_SIZE,
+                    )
+                    cols = [[] for _ in OBSERVATION_SCHEMA]
+            if cols:
+                writer.write_batch(
+                    _observation_batch(cols),
+                    row_group_size=OBSERVATION_BATCH_SIZE,
+                )
+        tmp.replace(out)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    return out
 
 
 def read_archive_as_of_poll(path, filesystem=None) -> int | None:
@@ -256,7 +296,6 @@ def _atomic_write(table: pa.Table, target_dir: str, filename: str) -> Path:
         table,
         tmp,
         compression="zstd",
-        row_group_size=ROW_GROUP_SIZE,
         write_page_checksum=True,
     )
     tmp.replace(out)
@@ -298,4 +337,4 @@ def stream_observation(path, filesystem=None):
     local file path when filesystem is None, else an S3 key.
     """
     parquet = pq.ParquetFile(path, filesystem=filesystem)
-    yield from parquet.iter_batches(batch_size=STREAM_BATCH_SIZE)
+    yield from parquet.iter_batches(batch_size=OBSERVATION_BATCH_SIZE)

@@ -274,6 +274,16 @@ class TestLifecycle:
         finally:
             db.close()
 
+    def test_iter_day_streams_rows(self, tmp_path):
+        db = ObservationsDB(tmp_path / "obs.db")
+        try:
+            db.upsert([_row(trip_id="t1"), _row(trip_id="t2", service_date=date(2026, 8, 18))])
+            rows = list(db.iter_day("2026-08-19"))
+            assert len(rows) == 1
+            assert rows[0][0] == "t1"
+        finally:
+            db.close()
+
 
 class TestState:
     def test_defaults_when_missing(self, tmp_path):

@@ -56,12 +56,10 @@ def test_archives_elapsed_dates_and_deletes_local(monkeypatch, tmp_path):
 
     main._archive_elapsed_dates(db, present={"2026-08-30"})
 
-    # both elapsed dates archived (feed is on 08-30, both are quiet), local deleted
-    assert set(uploaded) == {
-        "archive/observations/2026-08-28.parquet",
-        "archive/observations/2026-08-29.parquet",
-    }
-    assert all(ap is not None for _, _, ap in written)  # as_of_poll baked into metadata
+    # one elapsed date per run (oldest first), local staged parquet deleted
+    assert uploaded == ["archive/observations/2026-08-28.parquet"]
+    assert len(written) == 1
+    assert all(ap is not None for _, _, ap in written)
     assert not (tmp_path / "staged.parquet").exists()
 
 
