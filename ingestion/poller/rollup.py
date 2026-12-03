@@ -145,11 +145,11 @@ def finalize_day(obs_db, service_date, state_dir, now=None, as_of_poll=None) -> 
     return daily
 
 
-def prune_window(obs_db, state_dir, current_sd, baseline=None, now=None, stats=None,
+def prune_window(obs_db, state_dir, current_service_date, baseline=None, now=None, stats=None,
                  delete_limit=PRUNE_DELETE_CHUNK) -> tuple[dict, bool]:
     """Fold out-of-window service dates into the baseline, draining the store.
 
-    The store keeps only the 7-date week window (current_sd through -6). Every
+    The store keeps only the 7-date week window (current_service_date through -6). Every
     older service date is folded into the all-time baseline and its rows +
     local daily archive are deleted. The fold is atomic and once-only (guarded
     by baseline.max_service_date): a date exists in exactly one of (store,
@@ -169,37 +169,37 @@ def prune_window(obs_db, state_dir, current_sd, baseline=None, now=None, stats=N
     Returns (baseline, changed) — changed is True only on a fold.
     """
     baseline = baseline if baseline is not None else load_baseline(state_dir)
-    window_low = date.fromisoformat(current_sd) - timedelta(days=6)
+    window_low = date.fromisoformat(current_service_date) - timedelta(days=6)
     folded_through = baseline.get("max_service_date")
     changed = False
-    for sd, _ in (stats or obs_db.service_date_stats()):
-        if date.fromisoformat(sd) >= window_low:
+    for service_date, _ in (stats or obs_db.service_date_stats()):
+        if date.fromisoformat(service_date) >= window_low:
             continue
-        if not folded_through or sd > folded_through:
-            daily = load_daily(state_dir, sd)
-            totals = daily if daily else {"service_date": sd, **build_totals(obs_db, sd)}
+        if not folded_through or service_date > folded_through:
+            daily = load_daily(state_dir, service_date)
+            totals = daily if daily else {"service_date": service_date, **build_totals(obs_db, service_date)}
             if totals["routes"] or totals["stops"]:
                 baseline = add_to_baseline(baseline, totals, now=now)
-                print(f"  [prune] folded {sd} into baseline", flush=True)
-            folded_through = sd
+                print(f"  [prune] folded {service_date} into baseline", flush=True)
+            folded_through = service_date
             changed = True
-        n = obs_db.delete_service_date_chunk(sd, delete_limit)
-        remaining = obs_db.count(sd)
+        n = obs_db.delete_service_date_chunk(service_date, delete_limit)
+        remaining = obs_db.count(service_date)
         if remaining == 0:
-            daily = pathlib.Path(state_dir) / "daily" / f"{sd}.json"
+            daily = pathlib.Path(state_dir) / "daily" / f"{service_date}.json"
             if daily.exists():
                 daily.unlink()
-            print(f"  [prune] {sd} fully pruned ({n:,} rows last chunk)", flush=True)
+            print(f"  [prune] {service_date} fully pruned ({n:,} rows last chunk)", flush=True)
         else:
-            print(f"  [prune] {sd}: {remaining:,} rows remain", flush=True)
+            print(f"  [prune] {service_date}: {remaining:,} rows remain", flush=True)
     return baseline, changed
 
 
-def refresh_daily_chronicle(obs_db, state_dir, current_sd, now=None, stats=None,
+def refresh_daily_chronicle(obs_db, state_dir, current_service_date, now=None, stats=None,
                             folded_through=None) -> list[str]:
-    """Rewrite daily/<sd>.json for non-current dates whose store advanced.
+    """Rewrite daily/<service_date>.json for non-current dates whose store advanced.
 
-    Dates already folded into the baseline (sd <= folded_through) are skipped:
+    Dates already folded into the baseline (service_date <= folded_through) are skipped:
     the prune may have drained their store rows in the same poll, and the stats
     passed in were computed before that, so re-finalizing would write an empty
     daily. `folded_through` is baseline.max_service_date from the caller's prune.
@@ -209,15 +209,15 @@ def refresh_daily_chronicle(obs_db, state_dir, current_sd, now=None, stats=None,
     service_date_stats().
     """
     rewritten = []
-    for sd, mx in (stats or obs_db.service_date_stats()):
-        if sd >= current_sd:
+    for service_date, mx in (stats or obs_db.service_date_stats()):
+        if service_date >= current_service_date:
             continue
-        if folded_through and sd <= folded_through:
+        if folded_through and service_date <= folded_through:
             continue
-        archive = load_daily(state_dir, sd)
+        archive = load_daily(state_dir, service_date)
         if archive is None or (mx or 0) > (archive.get("as_of_poll") or 0):
-            finalize_day(obs_db, sd, state_dir, now=now, as_of_poll=mx)
-            rewritten.append(sd)
+            finalize_day(obs_db, service_date, state_dir, now=now, as_of_poll=mx)
+            rewritten.append(service_date)
     return rewritten
 
 
@@ -249,12 +249,12 @@ def save_baseline(state_dir, baseline) -> None:
 
 def add_to_baseline(baseline: dict, daily: dict, now=None) -> dict:
     """Fold a finalized daily archive into the all-time baseline."""
-    sd = daily["service_date"]
+    service_date = daily["service_date"]
     baseline["routes"] = merge_entity_map(baseline["routes"], daily["routes"])
     baseline["stops"] = merge_entity_map(baseline["stops"], daily["stops"])
     existing = [d for d in (baseline["min_service_date"], baseline["max_service_date"]) if d]
-    baseline["min_service_date"] = min([sd, *existing]) if existing else sd
-    baseline["max_service_date"] = max([sd, *existing]) if existing else sd
+    baseline["min_service_date"] = min([service_date, *existing]) if existing else service_date
+    baseline["max_service_date"] = max([service_date, *existing]) if existing else service_date
     baseline["updated_at"] = (now or datetime.now(EASTERN)).isoformat(timespec="seconds")
     return baseline
 
@@ -266,8 +266,8 @@ def rebuild_baseline_from_dailies(state_dir) -> dict:
     if not daily_dir.is_dir():
         return baseline
     dates = sorted(p.stem for p in daily_dir.glob("*.json"))
-    for sd in dates:
-        daily = load_daily(state_dir, sd)
+    for service_date in dates:
+        daily = load_daily(state_dir, service_date)
         if daily:
             add_to_baseline(baseline, daily)
     return baseline
@@ -277,7 +277,7 @@ def rebuild_baseline_from_dailies(state_dir) -> dict:
 # Current rollup (4 periods)
 # ---------------------------------------------------------------------------
 
-def build_current(obs_db, static: dict, state_dir, now=None, since_seconds: int = 3600, current_sd=None) -> dict:
+def build_current(obs_db, static: dict, state_dir, now=None, since_seconds: int = 3600, current_service_date=None) -> dict:
     """Build the 4-period current.json dict.
 
     Args:
@@ -287,34 +287,34 @@ def build_current(obs_db, static: dict, state_dir, now=None, since_seconds: int 
         state_dir: local state dir (daily archives + baseline live here)
         now: tz-aware datetime (Eastern); default now
         since_seconds: how far back 'hour' reaches (default 3600)
-        current_sd: service date to treat as "today" (defaults to the newest
+        current_service_date: service date to treat as "today" (defaults to the newest
             service date in the store)
     """
     now = now or datetime.now(EASTERN)
     hour_since = int(now.timestamp()) - since_seconds
 
     store_dates = obs_db.store_dates()
-    if current_sd is None:
-        current_sd = store_dates[-1] if store_dates else now.date().isoformat()
+    if current_service_date is None:
+        current_service_date = store_dates[-1] if store_dates else now.date().isoformat()
 
     hour = build_totals_since(obs_db, hour_since)
-    day = build_totals(obs_db, current_sd)
+    day = build_totals(obs_db, current_service_date)
 
     # week = today's store rollup (already `day`) + the six prior dates'
     # finalized daily archives. refresh_daily_chronicle runs just before this
     # and rewrites any prior date whose store advanced, so the archives are
     # current; a date without one (rare) falls back to a store scan.
-    week_dates = _week_dates(current_sd)
+    week_dates = _week_dates(current_service_date)
     week_routes = dict(day["routes"])
     week_stops = dict(day["stops"])
-    for sd in week_dates[1:]:
-        daily = load_daily(state_dir, sd)
+    for service_date in week_dates[1:]:
+        daily = load_daily(state_dir, service_date)
         if daily:
             week_routes = merge_entity_map(week_routes, daily["routes"])
             week_stops = merge_entity_map(week_stops, daily["stops"])
         else:
-            week_routes = merge_entity_map(week_routes, obs_db.rollup_routes(sd))
-            week_stops = merge_entity_map(week_stops, obs_db.rollup_stops(sd))
+            week_routes = merge_entity_map(week_routes, obs_db.rollup_routes(service_date))
+            week_stops = merge_entity_map(week_stops, obs_db.rollup_stops(service_date))
     week = {"routes": week_routes, "stops": week_stops}
 
     baseline = load_baseline(state_dir)
@@ -337,11 +337,11 @@ def build_current(obs_db, static: dict, state_dir, now=None, since_seconds: int 
     }
 
     mins = [m for m in (live_dates[0] if live_dates else None, baseline.get("min_service_date")) if m]
-    data_range = {"min": min(mins) if mins else current_sd, "max": current_sd}
+    data_range = {"min": min(mins) if mins else current_service_date, "max": current_service_date}
 
     return {
         "updated_at": now.isoformat(timespec="seconds"),
-        "current_service_date": current_sd,
+        "current_service_date": current_service_date,
         "data_range": data_range,
         "metadata": {
             "routes": static["routes"],

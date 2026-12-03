@@ -84,12 +84,12 @@ def _archive_elapsed_dates(db, present, stats=None) -> None:
     quiet_since = int(time.time()) - ARCHIVE_QUIET_WINDOW_MINUTES * 60
     obs_dir = STATE_DIR / "archive" / "observations"
     fs = s3.filesystem()
-    for sd, max_poll in (stats or db.service_date_stats()):
-        if sd >= min_present or not max_poll:
+    for service_date, max_poll in (stats or db.service_date_stats()):
+        if service_date >= min_present or not max_poll:
             continue
         if max_poll > quiet_since:
             continue  # still being updated — stragglers may keep arriving
-        key = f"archive/observations/{sd}.parquet"
+        key = f"archive/observations/{service_date}.parquet"
         try:
             archived_poll, archived_rows = archives.read_archive_meta(
                 s3.full_path(key), filesystem=fs
@@ -109,7 +109,7 @@ def _archive_elapsed_dates(db, present, stats=None) -> None:
             continue
         if archived_poll and max_poll <= archived_poll:
             continue  # already archived through this poll
-        store_count = db.count(sd)
+        store_count = db.count(service_date)
         if archived_rows is not None and store_count < archived_rows:
             # The store no longer holds the full day (the date is mid-drain).
             # Re-archiving from the partial store would overwrite a complete
@@ -121,7 +121,7 @@ def _archive_elapsed_dates(db, present, stats=None) -> None:
                 flush=True,
             )
             continue
-        rows = db.iter_day(sd)
+        rows = db.iter_day(service_date)
         first = next(rows, None)
         if first is None:
             continue
@@ -160,8 +160,8 @@ def _refresh_static_derived(metadata, static, db) -> None:
     existing_routes = _existing_registry("archive/routes.parquet")
     dropped = set(metadata["routes"]) - active_routes
     route_windows = {
-        rid: (None, sd)
-        for rid, sd in db.last_service_date_for_routes(dropped).items()
+        rid: (None, service_date)
+        for rid, service_date in db.last_service_date_for_routes(dropped).items()
     }
     routes, stops = archives.build_registries(
         metadata,
@@ -275,13 +275,13 @@ def main():
         present = {r["service_date"] for r in rows}
         t = time.perf_counter()
         store_dates = db.store_dates()
-        current_sd = (
+        current_service_date = (
             max(present).isoformat()
             if present
             else (store_dates[-1] if store_dates else _eastern_today())
         )
         stats = db.service_date_stats()
-        print(f"  service date: {current_sd}", flush=True)
+        print(f"  service date: {current_service_date}", flush=True)
         _log_time("store+stats", time.perf_counter() - t)
 
         t = time.perf_counter()
@@ -289,7 +289,7 @@ def main():
         _log_time("archive", time.perf_counter() - t)
 
         t = time.perf_counter()
-        baseline, pruned = prune_window(db, str(STATE_DIR), current_sd, stats=stats)
+        baseline, pruned = prune_window(db, str(STATE_DIR), current_service_date, stats=stats)
         if pruned:
             save_baseline(str(STATE_DIR), baseline)
             s3.upload("state/all-baseline.json", STATE_DIR / "all-baseline.json")
@@ -298,15 +298,15 @@ def main():
 
         t = time.perf_counter()
         rewritten = refresh_daily_chronicle(
-            db, str(STATE_DIR), current_sd, stats=stats,
+            db, str(STATE_DIR), current_service_date, stats=stats,
             folded_through=baseline.get("max_service_date"),
         )
-        for sd in rewritten:
-            s3.upload(f"state/daily/{sd}.json", STATE_DIR / "daily" / f"{sd}.json")
+        for service_date in rewritten:
+            s3.upload(f"state/daily/{service_date}.json", STATE_DIR / "daily" / f"{service_date}.json")
         _log_time("daily refresh", time.perf_counter() - t)
 
         t_rollup = time.perf_counter()
-        current = build_current(db, metadata, str(STATE_DIR), current_sd=current_sd)
+        current = build_current(db, metadata, str(STATE_DIR), current_service_date=current_service_date)
         _log_time("rollup", time.perf_counter() - t_rollup)
 
         t = time.perf_counter()
@@ -324,7 +324,7 @@ def main():
         gz_path.unlink()
         _log_time("upload", time.perf_counter() - t)
 
-        save_state(str(STATE_DIR), current_sd, datetime.now(timezone.utc).timestamp())
+        save_state(str(STATE_DIR), current_service_date, datetime.now(timezone.utc).timestamp())
     finally:
         if db is not None:
             db.close()

@@ -12,7 +12,7 @@ import poller.archives as archives
 import poller.s3 as s3
 import scripts.backfill_daily as backfill_daily
 
-SD = "2026-09-09"
+SERVICE_DATE = "2026-09-09"
 PREV = "2026-09-08"
 NEXT = "2026-09-10"
 
@@ -82,8 +82,8 @@ def env(monkeypatch, tmp_path):
     only the S3 key names and the filesystem handle are faked.
     """
     archive_dir = tmp_path / "seed_archives"
-    for sd in (PREV, SD, NEXT):
-        archives.write_observations(_rows(sd), archive_dir, as_of_poll=1)
+    for service_date in (PREV, SERVICE_DATE, NEXT):
+        archives.write_observations(_rows(service_date), archive_dir, as_of_poll=1)
 
     def stream_from_seed(key, filesystem=None):
         yield from archives.stream_observation(archive_dir / key.rsplit("/", 1)[-1])
@@ -92,9 +92,9 @@ def env(monkeypatch, tmp_path):
         return archives.read_archive_meta(archive_dir / key.rsplit("/", 1)[-1])
 
     fake = FakeS3Client()
-    for sd in (PREV, SD, NEXT):
-        fake.objects[f"archive/observations/{sd}.parquet"] = (
-            archive_dir / f"{sd}.parquet"
+    for service_date in (PREV, SERVICE_DATE, NEXT):
+        fake.objects[f"archive/observations/{service_date}.parquet"] = (
+            archive_dir / f"{service_date}.parquet"
         ).read_bytes()
 
     monkeypatch.setattr(s3, "_make_client", lambda: fake)
@@ -107,7 +107,7 @@ def env(monkeypatch, tmp_path):
 
 
 def _args(**kw):
-    base = {"date": SD, "dry_run": False, "min_rows": None}
+    base = {"date": SERVICE_DATE, "dry_run": False, "min_rows": None}
     base.update(kw)
     return argparse.Namespace(**base)
 
@@ -120,11 +120,11 @@ def _short_target(monkeypatch, tmp_path, name):
     that can catch it.
     """
     scratch = tmp_path / name
-    archives.write_observations(_rows(SD, count=1), scratch, as_of_poll=1)
+    archives.write_observations(_rows(SERVICE_DATE, count=1), scratch, as_of_poll=1)
     seed_dir = tmp_path / "seed_archives"
 
     def _target(key):
-        return key.rsplit("/", 1)[-1] == f"{SD}.parquet"
+        return key.rsplit("/", 1)[-1] == f"{SERVICE_DATE}.parquet"
 
     def one_row_stream(key, filesystem=None):
         src = scratch if _target(key) else seed_dir
@@ -145,10 +145,10 @@ def _short_target(monkeypatch, tmp_path, name):
 def test_backfills_missing_daily_from_archive(env):
     assert backfill_daily.backfill(_args()) == 0
 
-    key = f"state/daily/{SD}.json"
+    key = f"state/daily/{SERVICE_DATE}.json"
     assert key in env.uploads
     daily = json.loads(env.objects[key])
-    assert daily["service_date"] == SD
+    assert daily["service_date"] == SERVICE_DATE
     assert daily["as_of_poll"] == 1
     assert daily["routes"]["bus42"] == {
         "total_observations": 3,
@@ -162,15 +162,15 @@ def test_backfills_missing_daily_from_archive(env):
 
 def test_writes_local_copy(env, tmp_path):
     backfill_daily.backfill(_args())
-    local = tmp_path / "state" / "daily" / f"{SD}.json"
+    local = tmp_path / "state" / "daily" / f"{SERVICE_DATE}.json"
     assert local.exists()
-    assert json.loads(local.read_text())["service_date"] == SD
+    assert json.loads(local.read_text())["service_date"] == SERVICE_DATE
 
 
 def test_dry_run_writes_nothing(env, tmp_path):
     assert backfill_daily.backfill(_args(dry_run=True)) == 0
     assert env.uploads == []
-    assert not (tmp_path / "state" / "daily" / f"{SD}.json").exists()
+    assert not (tmp_path / "state" / "daily" / f"{SERVICE_DATE}.json").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -178,8 +178,8 @@ def test_dry_run_writes_nothing(env, tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_refuses_to_overwrite_existing_daily(env):
-    env.objects[f"state/daily/{SD}.json"] = json.dumps(
-        {"service_date": SD, "routes": {"bus42": {"total_observations": 99}}, "stops": {}}
+    env.objects[f"state/daily/{SERVICE_DATE}.json"] = json.dumps(
+        {"service_date": SERVICE_DATE, "routes": {"bus42": {"total_observations": 99}}, "stops": {}}
     ).encode()
     with pytest.raises(SystemExit) as exc:
         backfill_daily.backfill(_args())
@@ -240,7 +240,7 @@ def test_min_rows_override_still_enforces_floor(env, monkeypatch, tmp_path):
 def test_min_rows_override_accepts_expected_short_archive(env, monkeypatch, tmp_path):
     _short_target(monkeypatch, tmp_path, "short3")
     assert backfill_daily.backfill(_args(min_rows=1)) == 0
-    assert f"state/daily/{SD}.json" in env.uploads
+    assert f"state/daily/{SERVICE_DATE}.json" in env.uploads
 
 
 def test_rejects_invalid_date(env):

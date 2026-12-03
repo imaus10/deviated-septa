@@ -1,13 +1,13 @@
 #!/usr/bin/env python
 """Rebuild local state from the S3 parquet eternal ledger (bootstrap + DR).
 
-Streams each archive/observations/<sd>.parquet directly from S3 (via pyarrow,
+Streams each archive/observations/<service_date>.parquet directly from S3 (via pyarrow,
 one row group at a time — no local download/staging), keeps the 7-date store
 window as raw rows, folds older dates into the all-time baseline, then runs the
 same rollup tail as the live poller (daily chronicle + current.json + state) and
 uploads the resulting artifacts.
 
-Folded dates take their totals from the S3 daily chronicle (state/daily/<sd>.json)
+Folded dates take their totals from the S3 daily chronicle (state/daily/<service_date>.json)
 whenever one exists — the same finalized totals the live poller folds at prune
 time — and only fall back to re-deriving them from the raw parquet for dates that
 predate the chronicle. That keeps a restore faithful to the live baseline even
@@ -169,12 +169,12 @@ def _row_tuples(batch) -> list[tuple]:
     return list(zip(*cols))
 
 
-def read_s3_daily(sd: str) -> dict | None:
+def read_s3_daily(service_date: str) -> dict | None:
     """Load a service date's totals-only chronicle from S3, or None if absent."""
-    return s3.read_json(f"{DAILY_PREFIX}{sd}.json")
+    return s3.read_json(f"{DAILY_PREFIX}{service_date}.json")
 
 
-def _fold_from_daily(baseline: dict, sd: str, key: str, fs) -> bool | None:
+def _fold_from_daily(baseline: dict, service_date: str, key: str, fs) -> bool | None:
     """Fold a service date into the baseline from its S3 daily chronicle.
 
     The daily chronicle holds the finalized per-route/per-stop totals for a
@@ -188,7 +188,7 @@ def _fold_from_daily(baseline: dict, sd: str, key: str, fs) -> bool | None:
     from parquet instead). Warns when the daily total exceeds the archive's row
     count, which flags a known-short raw ledger without failing the restore.
     """
-    daily = read_s3_daily(sd)
+    daily = read_s3_daily(service_date)
     if not daily:
         return None
     add_to_baseline(baseline, daily)
@@ -197,17 +197,17 @@ def _fold_from_daily(baseline: dict, sd: str, key: str, fs) -> bool | None:
         _as_of, archive_rows = read_archive_meta(s3.full_path(key), filesystem=fs)
         if archive_rows is not None and archive_rows < daily_total:
             log(
-                f"  {sd}: WARNING daily totals ({daily_total:,}) exceed raw archive "
+                f"  {service_date}: WARNING daily totals ({daily_total:,}) exceed raw archive "
                 f"rows ({archive_rows:,}) — raw ledger is short for this date; "
                 f"folding the daily totals"
             )
     except Exception as e:  # archive unreadable / missing — daily totals still authoritative
-        log(f"  {sd}: could not read archive row count ({type(e).__name__}: {e})")
-    log(f"  {sd}: folded totals from daily chronicle")
+        log(f"  {service_date}: could not read archive row count ({type(e).__name__}: {e})")
+    log(f"  {service_date}: folded totals from daily chronicle")
     return True
 
 
-def _fold_from_local_daily(baseline: dict, sd: str, daily_dir: Path) -> bool:
+def _fold_from_local_daily(baseline: dict, service_date: str, daily_dir: Path) -> bool:
     """Fold from a *local* daily — the last surviving copy of a date.
 
     Reached only when a service date has neither an S3 archive nor an S3 daily
@@ -219,7 +219,7 @@ def _fold_from_local_daily(baseline: dict, sd: str, daily_dir: Path) -> bool:
     `daily_dir` is the staged directory after a full restore moved state/daily/
     aside, or the live state/daily/ for a targeted --date restore.
     """
-    path = daily_dir / f"{sd}.json"
+    path = daily_dir / f"{service_date}.json"
     if not path.exists():
         return False
     daily = json.loads(path.read_text(encoding="utf-8"))
@@ -228,13 +228,13 @@ def _fold_from_local_daily(baseline: dict, sd: str, daily_dir: Path) -> bool:
     add_to_baseline(baseline, daily)
     total = sum(t.get("total_observations", 0) for t in (daily.get("routes") or {}).values())
     log(
-        f"  {sd}: WARNING no S3 archive or daily chronicle for this date — "
+        f"  {service_date}: WARNING no S3 archive or daily chronicle for this date — "
         f"folded totals from the local daily ({total:,} observations), the last copy"
     )
-    if s3.upload(f"{DAILY_PREFIX}{sd}.json", path):
-        log(f"  {sd}: re-uploaded local daily chronicle to S3")
+    if s3.upload(f"{DAILY_PREFIX}{service_date}.json", path):
+        log(f"  {service_date}: re-uploaded local daily chronicle to S3")
     else:
-        log(f"  {sd}: WARNING could not re-upload local daily to S3")
+        log(f"  {service_date}: WARNING could not re-upload local daily to S3")
     return True
 
 
@@ -256,23 +256,23 @@ def _stage_local_dailies() -> Path | None:
     return stage_dir
 
 
-def _reupload_local_daily(sd: str, daily_dir: Path) -> bool:
+def _reupload_local_daily(service_date: str, daily_dir: Path) -> bool:
     """Push a local daily back to S3 when the ledger's copy of it is gone.
 
     Recovery only: it restores the eternal ledger without folding anything, so it
     can never perturb the baseline's ordering. Returns True if uploaded.
     """
-    path = daily_dir / f"{sd}.json"
+    path = daily_dir / f"{service_date}.json"
     if not path.exists():
         return False
-    if s3.upload(f"{DAILY_PREFIX}{sd}.json", path):
-        log(f"  {sd}: re-uploaded local daily chronicle to S3 (recovering the ledger)")
+    if s3.upload(f"{DAILY_PREFIX}{service_date}.json", path):
+        log(f"  {service_date}: re-uploaded local daily chronicle to S3 (recovering the ledger)")
         return True
-    log(f"  {sd}: WARNING could not re-upload local daily to S3")
+    log(f"  {service_date}: WARNING could not re-upload local daily to S3")
     return False
 
 
-def _store_window_date(db, sd: str, key: str, fs, local_daily_dir,
+def _store_window_date(db, service_date: str, key: str, fs, local_daily_dir,
                       has_archive: bool) -> None:
     """Load a window date's raw rows into the store.
 
@@ -288,19 +288,19 @@ def _store_window_date(db, sd: str, key: str, fs, local_daily_dir,
         for batch in stream_observation(s3.full_path(key), filesystem=fs):
             db.load_archive(_row_tuples(batch))
             rows += batch.num_rows
-        log(f"  {sd}: stored {rows} rows")
+        log(f"  {service_date}: stored {rows} rows")
         return
-    if not read_s3_daily(sd):
-        _reupload_local_daily(sd, local_daily_dir)
-    log(f"  {sd}: WARNING no raw archive on S3 — store window has no rows for this "
+    if not read_s3_daily(service_date):
+        _reupload_local_daily(service_date, local_daily_dir)
+    log(f"  {service_date}: WARNING no raw archive on S3 — store window has no rows for this "
         f"date; totals remain in the daily chronicle")
 
 
-def _fold_date(baseline: dict, sd: str, key: str, fs, local_daily_dir,
+def _fold_date(baseline: dict, service_date: str, key: str, fs, local_daily_dir,
                has_archive: bool) -> None:
     """Fold an out-of-window date into the baseline, preferring the most
     authoritative surviving source: S3 daily > S3 parquet > local daily."""
-    if _fold_from_daily(baseline, sd, key, fs):
+    if _fold_from_daily(baseline, service_date, key, fs):
         return
     if has_archive:
         rows = 0
@@ -308,12 +308,12 @@ def _fold_date(baseline: dict, sd: str, key: str, fs, local_daily_dir,
         for batch in stream_observation(s3.full_path(key), filesystem=fs):
             accumulate_totals(routes, stops, batch)
             rows += batch.num_rows
-        add_to_baseline(baseline, {"service_date": sd, "routes": routes, "stops": stops})
-        log(f"  {sd}: folded {rows} rows from parquet (no daily chronicle)")
+        add_to_baseline(baseline, {"service_date": service_date, "routes": routes, "stops": stops})
+        log(f"  {service_date}: folded {rows} rows from parquet (no daily chronicle)")
         return
-    if local_daily_dir and _fold_from_local_daily(baseline, sd, local_daily_dir):
+    if local_daily_dir and _fold_from_local_daily(baseline, service_date, local_daily_dir):
         return
-    log(f"  {sd}: WARNING no surviving records (no archive, no S3/local daily) — not folded")
+    log(f"  {service_date}: WARNING no surviving records (no archive, no S3/local daily) — not folded")
 
 
 def restore(args: argparse.Namespace) -> None:
@@ -331,9 +331,9 @@ def restore(args: argparse.Namespace) -> None:
         log("\nDry run only — nothing was written.")
         return
 
-    current_sd = dates[-1].isoformat()
+    current_service_date = dates[-1].isoformat()
     window_low = daterange_delta(dates[-1], 6)
-    log(f"  current service date: {current_sd} (window low: {window_low.isoformat()})")
+    log(f"  current service date: {current_service_date} (window low: {window_low.isoformat()})")
 
     fs = s3.filesystem()
 
@@ -366,13 +366,13 @@ def restore(args: argparse.Namespace) -> None:
     baseline = load_baseline(STATE_DIR)
     try:
         for d in dates:
-            sd = d.isoformat()
-            key = f"{OBSERVATION_PREFIX}/{sd}.parquet"
+            service_date = d.isoformat()
+            key = f"{OBSERVATION_PREFIX}/{service_date}.parquet"
             has_archive = d in archive_dates
             if d >= window_low:
-                _store_window_date(db, sd, key, fs, local_daily_dir, has_archive)
+                _store_window_date(db, service_date, key, fs, local_daily_dir, has_archive)
             else:
-                _fold_date(baseline, sd, key, fs, local_daily_dir, has_archive)
+                _fold_date(baseline, service_date, key, fs, local_daily_dir, has_archive)
     except Exception:
         db.close()
         if stage_dir:
@@ -388,20 +388,20 @@ def restore(args: argparse.Namespace) -> None:
 
     db = ObservationsDB(db_path)
     try:
-        for sd in refresh_daily_chronicle(
-            db, STATE_DIR, current_sd,
+        for service_date in refresh_daily_chronicle(
+            db, STATE_DIR, current_service_date,
             folded_through=baseline.get("max_service_date"),
         ):
-            s3.upload(f"{DAILY_PREFIX}{sd}.json", STATE_DIR / "daily" / f"{sd}.json")
+            s3.upload(f"{DAILY_PREFIX}{service_date}.json", STATE_DIR / "daily" / f"{service_date}.json")
 
         data = load_local_metadata(str(DATA_DIR))
-        current = build_current(db, data, STATE_DIR, current_sd=current_sd)
+        current = build_current(db, data, STATE_DIR, current_service_date=current_service_date)
         write_json(current, STATE_DIR / "current.json")
         s3.upload("public/current.json", STATE_DIR / "current.json",
                 cache_control=CURRENT_CACHE_CONTROL)
         log(f"  current.json written ({current['current_service_date']})")
 
-        save_state(STATE_DIR, current_sd, datetime.now(timezone.utc).timestamp())
+        save_state(STATE_DIR, current_service_date, datetime.now(timezone.utc).timestamp())
 
         baseline_path = STATE_DIR / "all-baseline.json"
         s3.upload("state/all-baseline.json", baseline_path)

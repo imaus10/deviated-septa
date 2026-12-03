@@ -4,11 +4,11 @@ import poller.main as main
 from poller.state import ObservationsDB
 
 
-def _row(sd, day=1):
+def _row(service_date, day=1):
     return {
         "trip_id": "T1",
         "stop_sequence": 1,
-        "service_date": sd,
+        "service_date": service_date,
         "route_id": "42",
         "stop_id": "S1",
         "delay_seconds": 10,
@@ -21,8 +21,8 @@ def _row(sd, day=1):
 
 def _db_with_days(tmp_path, days):
     db = ObservationsDB(tmp_path / "obs.db")
-    for i, sd in enumerate(days):
-        db.upsert([_row(sd, day=int(sd.split("-")[2]))])
+    for i, service_date in enumerate(days):
+        db.upsert([_row(service_date, day=int(service_date.split("-")[2]))])
     return db
 
 

@@ -251,7 +251,7 @@ class ObservationsDB:
             f"WHERE route_id IN ({placeholders}) GROUP BY route_id",
             route_ids,
         ).fetchall()
-        return {rid: sd for rid, sd in rows}
+        return {rid: service_date for rid, service_date in rows}
 
     def iter_day(self, service_date):
         """Stream full rows for a service date without materializing the day."""
@@ -274,14 +274,14 @@ class ObservationsDB:
         auto-checkpoint completes. Returns rows deleted, logging progress so
         the (minutes-long) prune announces itself instead of looking hung.
         """
-        sd = to_iso_date(service_date)
+        service_date = to_iso_date(service_date)
         deleted = 0
-        print(f"  [prune] {sd}: deleting", end="", flush=True)
+        print(f"  [prune] {service_date}: deleting", end="", flush=True)
         while True:
             cur = self.conn.execute(
                 "DELETE FROM observations WHERE service_date = ? AND trip_id IN ("
                 "  SELECT trip_id FROM observations WHERE service_date = ? LIMIT ?)",
-                (sd, sd, batch),
+                (service_date, service_date, batch),
             )
             self.conn.commit()
             deleted += cur.rowcount
@@ -298,11 +298,11 @@ class ObservationsDB:
         Already-deleted rows are gone, so repeated calls always target fresh
         rows; the date is fully drained when the caller sees count() == 0.
         """
-        sd = to_iso_date(service_date)
+        service_date = to_iso_date(service_date)
         cur = self.conn.execute(
             "DELETE FROM observations WHERE service_date = ? AND trip_id IN ("
             "  SELECT trip_id FROM observations WHERE service_date = ? LIMIT ?)",
-            (sd, sd, limit),
+            (service_date, service_date, limit),
         )
         self.conn.commit()
         return cur.rowcount

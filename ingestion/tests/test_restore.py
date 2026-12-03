@@ -26,7 +26,7 @@ STATIC = {
 DATES = [date(2026, 8, 24), date(2026, 8, 25), date(2026, 8, 26), date(2026, 8, 27),
          date(2026, 8, 28), date(2026, 8, 29), date(2026, 8, 30), date(2026, 8, 31),
          date(2026, 9, 1)]  # 08-24 .. 09-01 (9 dates)
-CURRENT_SD = "2026-09-01"
+CURRENT_SERVICE_DATE = "2026-09-01"
 WINDOW_DAYS = DATES[-7:]  # 08-26 .. 09-01
 FOLDED = DATES[:-7]  # 08-24, 08-25
 
@@ -37,7 +37,7 @@ def _row(trip_id, delay, category, poll_ts, service_date):
     )
 
 
-def _daily_doc(sd, total, category="on_time"):
+def _daily_doc(service_date, total, category="on_time"):
     """A totals-only daily chronicle payload (the shape add_to_baseline folds)."""
     totals = {
         "total_observations": total,
@@ -47,7 +47,7 @@ def _daily_doc(sd, total, category="on_time"):
         "delay_sum": 0,
     }
     return {
-        "service_date": sd,
+        "service_date": service_date,
         "updated_at": "2026-09-01T00:00:00-04:00",
         "as_of_poll": 1,
         "routes": {"bus42": dict(totals)},
@@ -55,11 +55,11 @@ def _daily_doc(sd, total, category="on_time"):
     }
 
 
-def _seed_daily(fake, tmp_path, sd, total):
-    """Publish a daily chronicle for `sd` on the fake S3 (as a local file)."""
-    p = tmp_path / f"daily-{sd}.json"
-    p.write_text(json.dumps(_daily_doc(sd, total)))
-    fake.objects[f"state/daily/{sd}.json"] = str(p)
+def _seed_daily(fake, tmp_path, service_date, total):
+    """Publish a daily chronicle for `service_date` on the fake S3 (as a local file)."""
+    p = tmp_path / f"daily-{service_date}.json"
+    p.write_text(json.dumps(_daily_doc(service_date, total)))
+    fake.objects[f"state/daily/{service_date}.json"] = str(p)
 
 
 @pytest.fixture
@@ -155,7 +155,7 @@ def test_restore_builds_7_window_store_and_folds_old(fake, tmp_path):
 
     db = ObservationsDB(tmp_path / "state" / "observations.db")
     stats = db.service_date_stats()
-    store_dates = [sd for sd, _ in stats]
+    store_dates = [service_date for service_date, _ in stats]
     assert store_dates == [d.isoformat() for d in WINDOW_DAYS]
 
     baseline = restore_state.load_baseline(tmp_path / "state")
@@ -169,7 +169,7 @@ def test_restore_current_json_periods(fake, tmp_path):
     restore_state.restore(argparse_namespace())
 
     current = json.loads((tmp_path / "state" / "current.json").read_text())
-    assert current["current_service_date"] == CURRENT_SD
+    assert current["current_service_date"] == CURRENT_SERVICE_DATE
 
     day = current["periods"]["day"]["routes"]["bus42"]["total_observations"]
     assert day == 3
@@ -202,7 +202,7 @@ def test_restore_single_date(fake, tmp_path):
 
     db = ObservationsDB(tmp_path / "state" / "observations.db")
     stats = db.service_date_stats()
-    assert [sd for sd, _ in stats] == [FOLDED[0].isoformat()]
+    assert [service_date for service_date, _ in stats] == [FOLDED[0].isoformat()]
     db.close()
 
 
@@ -249,21 +249,21 @@ class TestDailyChroniclePreference:
 # --- full restore must never fold on top of an existing baseline ---
 
 class TestNoDoubleFold:
-    def _preload_stale_state(self, tmp_path, sd="2026-08-23", total=100):
-        """A pre-existing baseline that already folded `sd`, plus its local daily."""
+    def _preload_stale_state(self, tmp_path, service_date="2026-08-23", total=100):
+        """A pre-existing baseline that already folded `service_date`, plus its local daily."""
         state = tmp_path / "state"
         (state / "daily").mkdir(parents=True, exist_ok=True)
         (state / "all-baseline.json").write_text(json.dumps({
-            "min_service_date": sd,
-            "max_service_date": sd,
-            "updated_at": f"{sd}T00:00:00-04:00",
+            "min_service_date": service_date,
+            "max_service_date": service_date,
+            "updated_at": f"{service_date}T00:00:00-04:00",
             "routes": {"bus42": {
                 "total_observations": total, "on_time_count": total,
                 "early_count": 0, "late_count": 0, "delay_sum": 0,
             }},
             "stops": {},
         }))
-        (state / "daily" / f"{sd}.json").write_text(json.dumps(_daily_doc(sd, total)))
+        (state / "daily" / f"{service_date}.json").write_text(json.dumps(_daily_doc(service_date, total)))
 
     def test_date_with_a_local_daily_is_counted_exactly_once(self, fake, tmp_path, capsys):
         """08-23 has no S3 archive, so its local daily is the only surviving copy.
@@ -284,7 +284,7 @@ class TestNoDoubleFold:
     def test_archive_backed_date_replaces_rather_than_adds(self, fake, tmp_path):
         """A date with a real S3 archive is rebuilt from the archive, not added to
         whatever the stale baseline claimed for it."""
-        self._preload_stale_state(tmp_path, sd=FOLDED[0].isoformat(), total=100)
+        self._preload_stale_state(tmp_path, service_date=FOLDED[0].isoformat(), total=100)
 
         restore_state.restore(argparse_namespace())
 
@@ -318,10 +318,10 @@ class TestNoDoubleFold:
 class TestMissingArchiveRecovery:
     LOCAL_ONLY = "2026-08-20"  # folded range, before every seeded archive
 
-    def _seed_local_daily(self, tmp_path, sd, total):
+    def _seed_local_daily(self, tmp_path, service_date, total):
         state = tmp_path / "state"
         (state / "daily").mkdir(parents=True, exist_ok=True)
-        (state / "daily" / f"{sd}.json").write_text(json.dumps(_daily_doc(sd, total)))
+        (state / "daily" / f"{service_date}.json").write_text(json.dumps(_daily_doc(service_date, total)))
 
     def _restorable(self, fake, only=None):
         return restore_state._restorable_dates(only)
@@ -390,7 +390,7 @@ class TestMissingArchiveRecovery:
         assert f"{gone}: WARNING no raw archive on S3" in capsys.readouterr().out
 
         db = ObservationsDB(tmp_path / "state" / "observations.db")
-        assert gone not in [sd for sd, _ in db.service_date_stats()]
+        assert gone not in [service_date for service_date, _ in db.service_date_stats()]
         db.close()
 
     def test_prune_can_still_fold_the_store_after_a_restore(self, fake, tmp_path):

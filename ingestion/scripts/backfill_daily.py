@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Regenerate a missing daily chronicle entry (state/daily/<sd>.json) from its
+"""Regenerate a missing daily chronicle entry (state/daily/<service_date>.json) from its
 raw archive, and publish it to the eternal ledger.
 
 The daily chronicle is a totals-only snapshot the poller rewrites whenever the
@@ -101,25 +101,25 @@ def _categories(totals: dict) -> int:
 # Archive context
 # ---------------------------------------------------------------------------
 
-def _archive_rows(sd: str, fs) -> int | None:
+def _archive_rows(service_date: str, fs) -> int | None:
     """Row count from an archive footer, or None if it can't be read."""
     try:
         _as_of, rows = read_archive_meta(
-            s3.full_path(f"{OBSERVATION_PREFIX}/{sd}.parquet"), filesystem=fs
+            s3.full_path(f"{OBSERVATION_PREFIX}/{service_date}.parquet"), filesystem=fs
         )
     except Exception:
         return None
     return rows
 
 
-def _neighbour_rows(sd: str, fs) -> dict[str, int]:
+def _neighbour_rows(service_date: str, fs) -> dict[str, int]:
     """Row counts for the nearest archived dates on each side (best effort)."""
     try:
         keys = [k for k in s3.list_objects(OBSERVATION_PREFIX) if k.endswith(".parquet")]
         dates = sorted(date.fromisoformat(k.split("/")[-1][:10]) for k in keys)
     except Exception:
         return {}
-    target = date.fromisoformat(sd)
+    target = date.fromisoformat(service_date)
     out: dict[str, int] = {}
     for candidate in (max((d for d in dates if d < target), default=None),
                       min((d for d in dates if d > target), default=None)):
@@ -135,20 +135,20 @@ def _neighbour_rows(sd: str, fs) -> dict[str, int]:
 # Build
 # ---------------------------------------------------------------------------
 
-def build_daily(sd: str, fs) -> tuple[dict, int]:
+def build_daily(service_date: str, fs) -> tuple[dict, int]:
     """Stream a raw archive into a daily chronicle payload.
 
     Returns (daily, rows). Raises SystemExit when the archive is unusable, so a
     partial or unverifiable archive never becomes a chronicle entry.
     """
-    key = s3.full_path(f"{OBSERVATION_PREFIX}/{sd}.parquet")
+    key = s3.full_path(f"{OBSERVATION_PREFIX}/{service_date}.parquet")
     try:
         as_of_poll, footer_rows = read_archive_meta(key, filesystem=fs)
     except FileNotFoundError:
-        raise SystemExit(f"No raw archive for {sd} at {OBSERVATION_PREFIX}/{sd}.parquet")
+        raise SystemExit(f"No raw archive for {service_date} at {OBSERVATION_PREFIX}/{service_date}.parquet")
     except Exception as exc:
         raise SystemExit(
-            f"Could not read the {sd} archive footer ({type(exc).__name__}: {exc}). "
+            f"Could not read the {service_date} archive footer ({type(exc).__name__}: {exc}). "
             "Refusing to backfill from an archive of unknown completeness."
         )
 
@@ -160,26 +160,26 @@ def build_daily(sd: str, fs) -> tuple[dict, int]:
         rows += batch.num_rows
 
     if not rows:
-        raise SystemExit(f"{sd} archive streamed 0 rows — nothing to backfill")
+        raise SystemExit(f"{service_date} archive streamed 0 rows — nothing to backfill")
     if footer_rows is not None and rows != footer_rows:
         raise SystemExit(
-            f"{sd} archive streamed {rows:,} rows but its footer claims "
+            f"{service_date} archive streamed {rows:,} rows but its footer claims "
             f"{footer_rows:,} — refusing to backfill a mismatched archive"
         )
     for label, totals in (("route", routes), ("stop", stops)):
         if _observations(totals) != rows:
             raise SystemExit(
-                f"{sd} {label} totals sum to {_observations(totals):,} but the archive "
+                f"{service_date} {label} totals sum to {_observations(totals):,} but the archive "
                 f"holds {rows:,} rows — refusing to publish inconsistent totals"
             )
         if _categories(totals) != rows:
             raise SystemExit(
-                f"{sd} {label} category counts sum to {_categories(totals):,} but the "
+                f"{service_date} {label} category counts sum to {_categories(totals):,} but the "
                 f"archive holds {rows:,} rows — refusing to publish inconsistent totals"
             )
 
     daily = {
-        "service_date": sd,
+        "service_date": service_date,
         "updated_at": datetime.now(EASTERN).isoformat(timespec="seconds"),
         "as_of_poll": as_of_poll,
         "routes": routes,
@@ -188,17 +188,17 @@ def build_daily(sd: str, fs) -> tuple[dict, int]:
     return daily, rows
 
 
-def _check_not_short(sd: str, rows: int, fs, min_rows: int | None) -> None:
+def _check_not_short(service_date: str, rows: int, fs, min_rows: int | None) -> None:
     """Refuse an archive that looks short next to its neighbours."""
     if min_rows is not None:
         if rows < min_rows:
             raise SystemExit(
-                f"{sd} archive holds {rows:,} rows, below --min-rows {min_rows:,} — "
+                f"{service_date} archive holds {rows:,} rows, below --min-rows {min_rows:,} — "
                 "refusing to backfill a short archive"
             )
         return
 
-    neighbours = _neighbour_rows(sd, fs)
+    neighbours = _neighbour_rows(service_date, fs)
     if not neighbours:
         log("  no neighbouring archives readable — skipping the short-archive check")
         return
@@ -206,7 +206,7 @@ def _check_not_short(sd: str, rows: int, fs, min_rows: int | None) -> None:
     context = ", ".join(f"{d}={n:,}" for d, n in neighbours.items())
     if rows < floor:
         raise SystemExit(
-            f"{sd} archive holds {rows:,} rows, far below its neighbours "
+            f"{service_date} archive holds {rows:,} rows, far below its neighbours "
             f"({context}) — this looks like a known-short raw ledger, and a daily "
             f"built from it would bake the loss into the chronicle. Refusing; pass "
             f"--min-rows {rows} to override if this is expected."
@@ -219,33 +219,33 @@ def _check_not_short(sd: str, rows: int, fs, min_rows: int | None) -> None:
 # ---------------------------------------------------------------------------
 
 def backfill(args: argparse.Namespace) -> int:
-    sd = args.date
+    service_date = args.date
     try:
-        date.fromisoformat(sd)
+        date.fromisoformat(service_date)
     except ValueError:
-        raise SystemExit(f"{sd!r} is not a valid YYYY-MM-DD date")
+        raise SystemExit(f"{service_date!r} is not a valid YYYY-MM-DD date")
 
     mode = "dry-run" if args.dry_run else "APPLY"
-    log(f"[{mode}] backfill daily chronicle for {sd}")
+    log(f"[{mode}] backfill daily chronicle for {service_date}")
 
-    existing = s3.read_json(f"{DAILY_PREFIX}{sd}.json")
+    existing = s3.read_json(f"{DAILY_PREFIX}{service_date}.json")
     if existing:
         total = _observations(existing.get("routes") or {})
         raise SystemExit(
-            f"{DAILY_PREFIX}{sd}.json already exists ({total:,} observations) — "
+            f"{DAILY_PREFIX}{service_date}.json already exists ({total:,} observations) — "
             "refusing to overwrite a surviving chronicle entry"
         )
-    log(f"  no existing {DAILY_PREFIX}{sd}.json on S3")
+    log(f"  no existing {DAILY_PREFIX}{service_date}.json on S3")
 
     fs = s3.filesystem()
-    daily, rows = build_daily(sd, fs)
-    _check_not_short(sd, rows, fs, args.min_rows)
+    daily, rows = build_daily(service_date, fs)
+    _check_not_short(service_date, rows, fs, args.min_rows)
 
     log(f"  archive rows: {rows:,}")
     log(f"  routes: {len(daily['routes']):,}   stops: {len(daily['stops']):,}")
     log(f"  as_of_poll: {daily['as_of_poll']}   updated_at: {daily['updated_at']}")
 
-    local = STATE_DIR / "daily" / f"{sd}.json"
+    local = STATE_DIR / "daily" / f"{service_date}.json"
     if args.dry_run:
         log("\nDry run only — nothing was written.")
         return 0
@@ -253,14 +253,14 @@ def backfill(args: argparse.Namespace) -> int:
     write_json(daily, local)
     log(f"  wrote {local}")
 
-    if not s3.upload(f"{DAILY_PREFIX}{sd}.json", local):
-        log(f"  WARNING upload of {DAILY_PREFIX}{sd}.json failed — local copy kept at {local}")
+    if not s3.upload(f"{DAILY_PREFIX}{service_date}.json", local):
+        log(f"  WARNING upload of {DAILY_PREFIX}{service_date}.json failed — local copy kept at {local}")
         return 1
-    log(f"  uploaded {DAILY_PREFIX}{sd}.json")
+    log(f"  uploaded {DAILY_PREFIX}{service_date}.json")
 
-    verify = s3.read_json(f"{DAILY_PREFIX}{sd}.json")
+    verify = s3.read_json(f"{DAILY_PREFIX}{service_date}.json")
     if not verify:
-        raise SystemExit(f"verification failed: {DAILY_PREFIX}{sd}.json not readable after upload")
+        raise SystemExit(f"verification failed: {DAILY_PREFIX}{service_date}.json not readable after upload")
     if _observations(verify.get("routes") or {}) != rows:
         raise SystemExit(
             f"verification failed: uploaded totals hold "
@@ -272,7 +272,7 @@ def backfill(args: argparse.Namespace) -> int:
             f"{daily['as_of_poll']}"
         )
 
-    log(f"\nBackfilled {DAILY_PREFIX}{sd}.json ({rows:,} observations, verified).")
+    log(f"\nBackfilled {DAILY_PREFIX}{service_date}.json ({rows:,} observations, verified).")
     log("Baseline and archives were not touched — this date is already folded.")
     return 0
 

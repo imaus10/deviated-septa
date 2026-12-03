@@ -141,8 +141,8 @@ class TestBaseline:
         db = _today_db(tmp_path)
         try:
             baseline = load_baseline(str(tmp_path))
-            for sd in (date(2026, 8, 19), date(2026, 8, 14), date(2026, 8, 10)):
-                daily = finalize_day(db, sd, str(tmp_path))
+            for service_date in (date(2026, 8, 19), date(2026, 8, 14), date(2026, 8, 10)):
+                daily = finalize_day(db, service_date, str(tmp_path))
                 add_to_baseline(baseline, daily)
             rebuilt = rebuild_baseline_from_dailies(str(tmp_path))
             assert rebuilt["routes"] == baseline["routes"]
@@ -182,7 +182,7 @@ class TestPruneWindow:
             assert "bus42" not in baseline["routes"]
             assert baseline["routes"]["trolley10"]["total_observations"] == 1
             assert baseline["stops"]["S1"]["total_observations"] == 1
-            assert [sd for sd, _ in db.service_date_stats()] == [
+            assert [service_date for service_date, _ in db.service_date_stats()] == [
                 "2026-08-14", "2026-08-19", "2026-08-20",
             ]
         finally:
@@ -246,7 +246,7 @@ class TestIncrementalPrune:
                 prune_window(db, str(tmp_path), "2026-08-20",
                              baseline=baseline, delete_limit=5)
             assert not (tmp_path / "daily" / "2026-08-10.json").exists()
-            assert [sd for sd, _ in db.service_date_stats()] == ["2026-08-19", "2026-08-20"]
+            assert [service_date for service_date, _ in db.service_date_stats()] == ["2026-08-19", "2026-08-20"]
         finally:
             db.close()
 
@@ -402,10 +402,10 @@ class TestBuildCurrent:
         finally:
             db.close()
 
-    def test_current_sd_override(self, tmp_path):
+    def test_current_service_date_override(self, tmp_path):
         db = _today_db(tmp_path)
         try:
-            current = build_current(db, STATIC, str(tmp_path), now=NOW, current_sd="2026-08-19")
+            current = build_current(db, STATIC, str(tmp_path), now=NOW, current_service_date="2026-08-19")
             assert current["current_service_date"] == "2026-08-19"
             assert current["data_range"]["max"] == "2026-08-19"
             day = current["periods"]["day"]
