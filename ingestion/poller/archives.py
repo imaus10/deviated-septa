@@ -123,20 +123,6 @@ def write_observations(rows, observations_dir, as_of_poll=None) -> Path:
     return out
 
 
-def read_archive_as_of_poll(path, filesystem=None) -> int | None:
-    """Last-archived max poll timestamp (footer metadata), or None if absent.
-
-    Returns None when the object doesn't exist or has no as_of_poll metadata —
-    callers treat that as "nothing archived yet."
-    """
-    try:
-        pf = pq.ParquetFile(path, filesystem=filesystem)
-    except Exception:
-        return None
-    raw = (pf.metadata.metadata or {}).get(b"as_of_poll")
-    return int(raw) if raw is not None else None
-
-
 def read_archive_meta(path, filesystem=None) -> tuple[int | None, int | None]:
     """(as_of_poll, num_rows) for an archive that exists.
 

@@ -20,9 +20,9 @@ ROUTE_SCOPE_TYPES = {0, 3, 11}
 # instead of freezing the archive at the midnight switchover.
 ARCHIVE_QUIET_WINDOW_MINUTES = 60
 
-# Rows of an aged-out service date deleted per poll. The prune is incremental
-# on purpose: a full-day delete (~800K rows) stalls the poll for ~30-45 min on
-# the Pi's SD card and bloats the WAL. Deleting one small committed chunk per
-# poll keeps each cycle on cadence while the date drains over ~an hour. Tune
-# this to the card: too large -> slow polls, too small -> long drain.
-PRUNE_DELETE_CHUNK = 5000
+# Rows of an aged-out service date deleted per archiver run. The prune is
+# incremental on purpose: a full-day delete (~800K rows) stalls the Pi's SD
+# card and bloats the WAL. Deleting one committed chunk per hourly archiver run
+# drains a full day well within the 7-date window. Tune this to the card: too
+# large -> slow archiver pass, too small -> long drain.
+PRUNE_DELETE_CHUNK = 20_000

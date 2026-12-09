@@ -329,18 +329,18 @@ class TestMissingArchiveRecovery:
     def test_date_with_only_an_s3_daily_is_listed(self, fake, tmp_path):
         _seed_daily(fake, tmp_path, self.LOCAL_ONLY, 7)
 
-        dates, archives = self._restorable(fake)
+        dates, archive_dates = self._restorable(fake)
 
         assert date.fromisoformat(self.LOCAL_ONLY) in dates
-        assert date.fromisoformat(self.LOCAL_ONLY) not in archives
+        assert date.fromisoformat(self.LOCAL_ONLY) not in archive_dates
 
     def test_date_with_only_a_local_daily_is_listed(self, fake, tmp_path):
         self._seed_local_daily(tmp_path, self.LOCAL_ONLY, 7)
 
-        dates, archives = self._restorable(fake)
+        dates, archive_dates = self._restorable(fake)
 
         assert date.fromisoformat(self.LOCAL_ONLY) in dates
-        assert date.fromisoformat(self.LOCAL_ONLY) not in archives
+        assert date.fromisoformat(self.LOCAL_ONLY) not in archive_dates
 
     def test_s3_daily_saves_a_date_whose_archive_vanished(self, fake, tmp_path, capsys):
         _seed_daily(fake, tmp_path, FOLDED[0].isoformat(), 7)

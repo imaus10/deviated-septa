@@ -158,13 +158,13 @@ def prune_window(obs_db, state_dir, current_service_date, baseline=None, now=Non
 
     The store drain is incremental on purpose — each call deletes at most
     `delete_limit` rows of each aged-out date (PRUNE_DELETE_CHUNK), one small
-    committed chunk that keeps the poll on cadence while the date drains over
-    many cycles. The baseline fold comes from the date's finalized daily
+    committed chunk that keeps the archiver pass bounded while the date drains
+    over many runs. The baseline fold comes from the date's finalized daily
     archive (no store scan) and is saved by the caller exactly once, on the
-    poll that first sees the date age out.
+    archiver run that first sees the date age out.
 
     `stats` is an optional precomputed service_date_stats() (the per-date MAX
-    poll scan) so the caller can compute it once per poll instead of here.
+    poll scan) so the caller can compute it once per archiver run instead of here.
 
     Returns (baseline, changed) — changed is True only on a fold.
     """
@@ -200,7 +200,7 @@ def refresh_daily_chronicle(obs_db, state_dir, current_service_date, now=None, s
     """Rewrite daily/<service_date>.json for non-current dates whose store advanced.
 
     Dates already folded into the baseline (service_date <= folded_through) are skipped:
-    the prune may have drained their store rows in the same poll, and the stats
+    the prune may have drained their store rows in the same archiver run, and the stats
     passed in were computed before that, so re-finalizing would write an empty
     daily. `folded_through` is baseline.max_service_date from the caller's prune.
 

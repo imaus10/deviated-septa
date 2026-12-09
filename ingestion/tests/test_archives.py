@@ -264,6 +264,12 @@ class TestBuildRegistriesConsolidation:
         assert stops["A"]["valid_from"] == "2026-07-21"
         assert stops["A"]["valid_to"] is None
 
+    def test_carries_existing_stop_not_in_feed(self):
+        existing = {"C": {"id": "C", "name": "C", "stop_lat": 39.96, "stop_lon": -75.17,
+                          "valid_from": "2026-07-21", "valid_to": None}}
+        _, stops = archives.build_registries(self._data(), existing_stops=existing)
+        assert stops["C"] == existing["C"]
+
 
 class TestReadRegistry:
     def test_roundtrip(self, tmp_path):

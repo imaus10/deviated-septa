@@ -153,11 +153,11 @@ def _restorable_dates(only: date | None) -> tuple[list[date], set[date]]:
     restore would then also stage away the local copy. Union all three sources so
     a date is restored from whatever survived, and never silently dropped.
     """
-    archives = _archive_date_set()
-    dates = archives | set(_s3_daily_dates()) | set(_local_daily_dates())
+    archive_dates = _archive_date_set()
+    dates = archive_dates | set(_s3_daily_dates()) | set(_local_daily_dates())
     if only:
         dates = {d for d in dates if d == only}
-    return sorted(dates), dates & archives
+    return sorted(dates), dates & archive_dates
 
 
 # ---------------------------------------------------------------------------

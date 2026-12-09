@@ -293,8 +293,8 @@ class ObservationsDB:
     def delete_service_date_chunk(self, service_date, limit) -> int:
         """Delete up to `limit` rows for a service date; commit + return count.
 
-        One committed chunk — the incremental prune calls this once per poll so
-        an aged-out date drains over many cycles instead of stalling the poll.
+        One committed chunk — the incremental prune calls this once per archiver
+        run so an aged-out date drains over many runs instead of stalling one pass.
         Already-deleted rows are gone, so repeated calls always target fresh
         rows; the date is fully drained when the caller sees count() == 0.
         """
