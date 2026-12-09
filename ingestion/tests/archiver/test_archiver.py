@@ -3,9 +3,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-import poller.archiver as archiver
-from poller.constants import PRUNE_DELETE_CHUNK
-from poller.state import ObservationsDB
+import archiver.main as archiver
+from core.constants import PRUNE_DELETE_CHUNK
+from core.state import ObservationsDB
 
 
 def _row(service_date, day=1, trip_id="T1", poll_timestamp=None):
@@ -57,9 +57,9 @@ def test_archives_all_elapsed_dates_and_deletes_local(monkeypatch, tmp_path):
     written = []
 
     _patch_s3(monkeypatch, tmp_path)
-    monkeypatch.setattr(archiver.archives, "read_archive_meta", lambda *a, **k: (None, None))
+    monkeypatch.setattr(archiver.archive_io, "read_archive_meta", lambda *a, **k: (None, None))
     monkeypatch.setattr(
-        archiver.archives, "write_observations", _staged_writer(tmp_path, written)
+        archiver.archive_io, "write_observations", _staged_writer(tmp_path, written)
     )
     monkeypatch.setattr(
         archiver.s3, "upload", lambda key, path, **meta: uploaded.append(key) or True
@@ -83,14 +83,14 @@ def test_skips_dates_already_archived_through(monkeypatch, tmp_path):
 
     _patch_s3(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        archiver.archives,
+        archiver.archive_io,
         "read_archive_meta",
         lambda path, filesystem=None: (10 ** 12, 1)
         if "2026-08-28.parquet" in path
         else (None, None),
     )
     monkeypatch.setattr(
-        archiver.archives, "write_observations", _staged_writer(tmp_path, written)
+        archiver.archive_io, "write_observations", _staged_writer(tmp_path, written)
     )
     monkeypatch.setattr(
         archiver.s3, "upload", lambda key, path, **meta: uploaded.append(key) or True
@@ -108,10 +108,10 @@ def test_rearchives_when_store_advanced_past_archive(monkeypatch, tmp_path):
 
     _patch_s3(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        archiver.archives, "read_archive_meta", lambda *a, **k: (0, 1)
+        archiver.archive_io, "read_archive_meta", lambda *a, **k: (0, 1)
     )
     monkeypatch.setattr(
-        archiver.archives, "write_observations", _staged_writer(tmp_path, written)
+        archiver.archive_io, "write_observations", _staged_writer(tmp_path, written)
     )
     monkeypatch.setattr(
         archiver.s3, "upload", lambda key, path, **meta: uploaded.append(key) or True
@@ -135,10 +135,10 @@ def test_rearchives_short_archive_when_poll_is_current(monkeypatch, tmp_path):
 
     _patch_s3(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        archiver.archives, "read_archive_meta", lambda *a, **k: (10 ** 12, 1)
+        archiver.archive_io, "read_archive_meta", lambda *a, **k: (10 ** 12, 1)
     )
     monkeypatch.setattr(
-        archiver.archives, "write_observations", _staged_writer(tmp_path, written)
+        archiver.archive_io, "write_observations", _staged_writer(tmp_path, written)
     )
     monkeypatch.setattr(
         archiver.s3, "upload", lambda key, path, **meta: uploaded.append(key) or True
@@ -156,10 +156,10 @@ def test_skips_rearchive_when_store_is_partial(monkeypatch, tmp_path):
 
     _patch_s3(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        archiver.archives, "read_archive_meta", lambda *a, **k: (0, 1000)
+        archiver.archive_io, "read_archive_meta", lambda *a, **k: (0, 1000)
     )
     monkeypatch.setattr(
-        archiver.archives, "write_observations", _staged_writer(tmp_path, written)
+        archiver.archive_io, "write_observations", _staged_writer(tmp_path, written)
     )
     monkeypatch.setattr(
         archiver.s3, "upload", lambda key, path, **meta: uploaded.append(key) or True
@@ -181,9 +181,9 @@ def test_footer_unreadable_aborts_pass(monkeypatch, tmp_path, capsys):
     def boom(*a, **k):
         raise TimeoutError("S3 timed out")
 
-    monkeypatch.setattr(archiver.archives, "read_archive_meta", boom)
+    monkeypatch.setattr(archiver.archive_io, "read_archive_meta", boom)
     monkeypatch.setattr(
-        archiver.archives, "write_observations", _staged_writer(tmp_path, written)
+        archiver.archive_io, "write_observations", _staged_writer(tmp_path, written)
     )
     monkeypatch.setattr(
         archiver.s3, "upload", lambda key, path, **meta: uploaded.append(key) or True
@@ -206,9 +206,9 @@ def test_archives_when_archive_absent_not_found(monkeypatch, tmp_path):
     def missing(*a, **k):
         raise FileNotFoundError("no such key")
 
-    monkeypatch.setattr(archiver.archives, "read_archive_meta", missing)
+    monkeypatch.setattr(archiver.archive_io, "read_archive_meta", missing)
     monkeypatch.setattr(
-        archiver.archives, "write_observations", _staged_writer(tmp_path, written)
+        archiver.archive_io, "write_observations", _staged_writer(tmp_path, written)
     )
     monkeypatch.setattr(
         archiver.s3, "upload", lambda key, path, **meta: uploaded.append(key) or True
@@ -224,7 +224,7 @@ def test_no_archive_for_current_service_date(monkeypatch, tmp_path):
     uploaded = []
 
     _patch_s3(monkeypatch, tmp_path)
-    monkeypatch.setattr(archiver.archives, "read_archive_meta", lambda *a, **k: (None, None))
+    monkeypatch.setattr(archiver.archive_io, "read_archive_meta", lambda *a, **k: (None, None))
     monkeypatch.setattr(
         archiver.s3, "upload", lambda key, path, **meta: uploaded.append(key) or True
     )
@@ -240,7 +240,7 @@ def test_no_archive_while_not_quiet(monkeypatch, tmp_path):
     uploaded = []
 
     _patch_s3(monkeypatch, tmp_path)
-    monkeypatch.setattr(archiver.archives, "read_archive_meta", lambda *a, **k: (None, None))
+    monkeypatch.setattr(archiver.archive_io, "read_archive_meta", lambda *a, **k: (None, None))
     monkeypatch.setattr(
         archiver.s3, "upload", lambda key, path, **meta: uploaded.append(key) or True
     )
@@ -255,9 +255,9 @@ def test_upload_failure_returns_false_and_keeps_local(monkeypatch, tmp_path):
     written = []
 
     _patch_s3(monkeypatch, tmp_path)
-    monkeypatch.setattr(archiver.archives, "read_archive_meta", lambda *a, **k: (None, None))
+    monkeypatch.setattr(archiver.archive_io, "read_archive_meta", lambda *a, **k: (None, None))
     monkeypatch.setattr(
-        archiver.archives, "write_observations", _staged_writer(tmp_path, written)
+        archiver.archive_io, "write_observations", _staged_writer(tmp_path, written)
     )
     monkeypatch.setattr(archiver.s3, "upload", lambda key, path, **meta: False)
 
@@ -285,9 +285,9 @@ def test_main_archives_before_prune_and_uses_archive_chunk(monkeypatch, tmp_path
     events = []
 
     monkeypatch.setattr(archiver.s3, "filesystem", lambda: None)
-    monkeypatch.setattr(archiver.archives, "read_archive_meta", lambda *a, **k: (None, None))
+    monkeypatch.setattr(archiver.archive_io, "read_archive_meta", lambda *a, **k: (None, None))
     monkeypatch.setattr(
-        archiver.archives, "write_observations", _staged_writer(tmp_path, [])
+        archiver.archive_io, "write_observations", _staged_writer(tmp_path, [])
     )
 
     def upload(key, path, **meta):
@@ -357,9 +357,9 @@ def test_main_uses_newest_store_date_when_state_is_stale(monkeypatch, tmp_path):
     uploaded = []
 
     monkeypatch.setattr(archiver.s3, "filesystem", lambda: None)
-    monkeypatch.setattr(archiver.archives, "read_archive_meta", lambda *a, **k: (None, None))
+    monkeypatch.setattr(archiver.archive_io, "read_archive_meta", lambda *a, **k: (None, None))
     monkeypatch.setattr(
-        archiver.archives, "write_observations", _staged_writer(tmp_path, [])
+        archiver.archive_io, "write_observations", _staged_writer(tmp_path, [])
     )
 
     def upload(key, path, **meta):
@@ -452,8 +452,8 @@ def test_main_skips_prune_when_archive_write_raises(monkeypatch, tmp_path):
     def boom(*a, **k):
         raise RuntimeError("write failed")
 
-    monkeypatch.setattr(archiver.archives, "read_archive_meta", missing)
-    monkeypatch.setattr(archiver.archives, "write_observations", boom)
+    monkeypatch.setattr(archiver.archive_io, "read_archive_meta", missing)
+    monkeypatch.setattr(archiver.archive_io, "write_observations", boom)
     monkeypatch.setattr(
         archiver, "prune_window", lambda *a, **k: pytest.fail("prune must not run")
     )

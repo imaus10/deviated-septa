@@ -9,10 +9,10 @@ from datetime import date
 import pytest
 
 import scripts.restore_state as restore_state
-import poller.archives as archives
-import poller.rollup as rollup
-import poller.s3 as s3
-from poller.state import ObservationsDB
+import core.archive_io as archive_io
+import core.rollup as rollup
+import core.s3 as s3
+from core.state import ObservationsDB
 
 STATIC = {
     "routes": {
@@ -80,16 +80,16 @@ def fake(monkeypatch, tmp_path):
             _row(f"t{d.isoformat()}b", 400, "late", base, d.isoformat()),
             _row(f"t{d.isoformat()}c", -120, "early", base, d.isoformat()),
         ]
-        archives.write_observations(rows, archive_dir)
+        archive_io.write_observations(rows, archive_dir)
         rows_by_date[d] = rows
 
     def stream_from_seed(key, filesystem=None):
         path = archive_dir / key.rsplit("/", 1)[-1]
-        yield from archives.stream_observation(path)
+        yield from archive_io.stream_observation(path)
 
     def meta_from_seed(key, filesystem=None):
         path = archive_dir / key.rsplit("/", 1)[-1]
-        return archives.read_archive_meta(path)
+        return archive_io.read_archive_meta(path)
 
     fake = FakeS3Client()
     for d in DATES:

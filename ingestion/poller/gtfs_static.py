@@ -22,7 +22,7 @@ import zipfile
 
 import httpx
 
-from poller.constants import ROUTE_SCOPE_TYPES
+from core.constants import ROUTE_SCOPE_TYPES
 
 GTFS_URL = "https://www3.septa.org/developer/gtfs_public.zip"
 

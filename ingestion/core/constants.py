@@ -1,4 +1,4 @@
-"""Shared constants for the poller pipeline — single source of truth."""
+"""Shared constants for the ingestion pipeline — single source of truth."""
 
 from zoneinfo import ZoneInfo
 

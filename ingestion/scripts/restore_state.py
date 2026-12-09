@@ -8,7 +8,7 @@ same rollup tail as the live poller (daily chronicle + current.json + state) and
 uploads the resulting artifacts.
 
 Folded dates take their totals from the S3 daily chronicle (state/daily/<service_date>.json)
-whenever one exists — the same finalized totals the live poller folds at prune
+whenever one exists — the same finalized totals the archiver folds at prune
 time — and only fall back to re-deriving them from the raw parquet for dates that
 predate the chronicle. That keeps a restore faithful to the live baseline even
 where a raw archive is known-short (2026-09-08: parquet lost rows, the daily and
@@ -35,17 +35,15 @@ import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from dotenv import load_dotenv
-
 INGESTION_DIR = Path(__file__).resolve().parents[1]
 if str(INGESTION_DIR) not in sys.path:
     sys.path.insert(0, str(INGESTION_DIR))
 
-import poller.s3 as s3
-from poller.archives import OBSERVATION_COLUMNS, read_archive_meta, stream_observation
-from poller.constants import EASTERN
-from poller.gtfs_static import load_local_metadata
-from poller.rollup import (
+import core.s3 as s3
+from core.archive_io import OBSERVATION_COLUMNS, read_archive_meta, stream_observation
+from core.constants import EASTERN
+from core.paths import DATA_DIR, STATE_DIR
+from core.rollup import (
     accumulate_totals,
     add_to_baseline,
     build_current,
@@ -54,13 +52,8 @@ from poller.rollup import (
     save_baseline,
     write_json,
 )
-from poller.state import ObservationsDB, save_state
-
-load_dotenv(INGESTION_DIR.parent / ".env")
-
-ROOT = INGESTION_DIR
-DATA_DIR = ROOT / "data"
-STATE_DIR = ROOT / "state"
+from core.state import ObservationsDB, save_state
+from poller.gtfs_static import load_local_metadata
 
 OBSERVATION_PREFIX = "archive/observations"
 DAILY_PREFIX = "state/daily/"
@@ -178,7 +171,7 @@ def _fold_from_daily(baseline: dict, service_date: str, key: str, fs) -> bool | 
     """Fold a service date into the baseline from its S3 daily chronicle.
 
     The daily chronicle holds the finalized per-route/per-stop totals for a
-    service date — the same numbers the live poller folds into the baseline when
+    service date — the same numbers the archiver folds into the baseline when
     the date ages out — so prefer it over re-deriving totals from the raw parquet.
     This keeps a DR restore faithful to the live baseline even when an archive is
     known-short (see 2026-09-08, whose parquet lost rows but whose daily — and

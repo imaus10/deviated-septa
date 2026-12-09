@@ -7,8 +7,7 @@ Layout (S3 `archive/`):
 
 Observations carry the full store-row shape (route_id/stop_id/category baked in), so the raw
 archive is self-sufficient for delay and needs only a registry join for display names.
-The writer is source-agnostic: the poller's prune path and the Neon migration both call
-`write_observations` with the same store-row tuples.
+The writer is source-agnostic: callers pass the same store-row tuples.
 
 Registries are single consolidated, append-only files: rows are never deleted. A route/stop
 is "valid" across a window [valid_from, valid_to] (valid_to NULL = open). valid_from is the

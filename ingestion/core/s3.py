@@ -1,4 +1,4 @@
-"""S3 upload client for the poller.
+"""S3 upload client for the ingestion pipeline.
 
 Credentials come from explicit env vars (S3_ACCESS_KEY_ID /
 S3_SECRET_ACCESS_KEY) so boto3 never falls back to the default credential

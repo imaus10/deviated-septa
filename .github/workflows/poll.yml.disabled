@@ -28,4 +28,4 @@ jobs:
 
       - run: uv run pytest -v
 
-      - run: uv run python -m poller.main
+      - run: uv run python -m poller

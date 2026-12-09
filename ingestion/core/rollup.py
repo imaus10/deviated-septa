@@ -35,8 +35,8 @@ import json
 import pathlib
 from datetime import date, datetime, timedelta
 
-from poller.constants import CATEGORY_COUNT_KEYS, EASTERN, PRUNE_DELETE_CHUNK
-from poller.state import to_iso_date
+from core.constants import CATEGORY_COUNT_KEYS, EASTERN, PRUNE_DELETE_CHUNK
+from core.state import to_iso_date
 
 TOTAL_KEYS = ("total_observations", *CATEGORY_COUNT_KEYS, "delay_sum")
 

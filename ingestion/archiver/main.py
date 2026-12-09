@@ -9,23 +9,16 @@ import sys
 import time
 from datetime import date, datetime, timedelta, timezone
 from itertools import chain
-from pathlib import Path
 
-from dotenv import load_dotenv
-
-import poller.archives as archives
-import poller.s3 as s3
-from poller.constants import (
+import core.archive_io as archive_io
+import core.s3 as s3
+from core.constants import (
     ARCHIVE_QUIET_WINDOW_MINUTES,
     PRUNE_DELETE_CHUNK,
 )
-from poller.rollup import prune_window, refresh_daily_chronicle, save_baseline
-from poller.state import ObservationsDB, load_state
-
-ROOT = Path(__file__).resolve().parent.parent
-STATE_DIR = ROOT / "state"
-
-load_dotenv(ROOT.parent / ".env")
+from core.paths import STATE_DIR
+from core.rollup import prune_window, refresh_daily_chronicle, save_baseline
+from core.state import ObservationsDB, load_state
 
 
 def _log_time(label, elapsed):
@@ -63,7 +56,7 @@ def _archive_elapsed_dates(
         if fs is None:
             fs = s3.filesystem()
         try:
-            archived_poll, archived_rows = archives.read_archive_meta(
+            archived_poll, archived_rows = archive_io.read_archive_meta(
                 s3.full_path(key), filesystem=fs
             )
         except FileNotFoundError:
@@ -100,7 +93,7 @@ def _archive_elapsed_dates(
         first = next(rows, None)
         if first is None:
             continue
-        path = archives.write_observations(
+        path = archive_io.write_observations(
             chain((first,), rows), str(obs_dir), as_of_poll=max_poll
         )
         if not s3.upload(key, path):

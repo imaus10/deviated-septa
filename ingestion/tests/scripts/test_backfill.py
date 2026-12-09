@@ -8,8 +8,8 @@ from datetime import date
 
 import pytest
 
-import poller.archives as archives
-import poller.s3 as s3
+import core.archive_io as archive_io
+import core.s3 as s3
 import scripts.backfill_daily as backfill_daily
 
 SERVICE_DATE = "2026-09-09"
@@ -77,19 +77,19 @@ class FakeS3Client:
 def env(monkeypatch, tmp_path):
     """Seed 3-row archives for 09-08/09-09/09-10 and point the script at them.
 
-    The archive parquet files are real (written by archives.write_observations
+    The archive parquet files are real (written by archive_io.write_observations
     and read back through the real streaming footer/iter_batches code paths);
     only the S3 key names and the filesystem handle are faked.
     """
     archive_dir = tmp_path / "seed_archives"
     for service_date in (PREV, SERVICE_DATE, NEXT):
-        archives.write_observations(_rows(service_date), archive_dir, as_of_poll=1)
+        archive_io.write_observations(_rows(service_date), archive_dir, as_of_poll=1)
 
     def stream_from_seed(key, filesystem=None):
-        yield from archives.stream_observation(archive_dir / key.rsplit("/", 1)[-1])
+        yield from archive_io.stream_observation(archive_dir / key.rsplit("/", 1)[-1])
 
     def meta_from_seed(key, filesystem=None):
-        return archives.read_archive_meta(archive_dir / key.rsplit("/", 1)[-1])
+        return archive_io.read_archive_meta(archive_dir / key.rsplit("/", 1)[-1])
 
     fake = FakeS3Client()
     for service_date in (PREV, SERVICE_DATE, NEXT):
@@ -120,7 +120,7 @@ def _short_target(monkeypatch, tmp_path, name):
     that can catch it.
     """
     scratch = tmp_path / name
-    archives.write_observations(_rows(SERVICE_DATE, count=1), scratch, as_of_poll=1)
+    archive_io.write_observations(_rows(SERVICE_DATE, count=1), scratch, as_of_poll=1)
     seed_dir = tmp_path / "seed_archives"
 
     def _target(key):
@@ -128,11 +128,11 @@ def _short_target(monkeypatch, tmp_path, name):
 
     def one_row_stream(key, filesystem=None):
         src = scratch if _target(key) else seed_dir
-        yield from archives.stream_observation(src / key.rsplit("/", 1)[-1])
+        yield from archive_io.stream_observation(src / key.rsplit("/", 1)[-1])
 
     def one_row_meta(key, filesystem=None):
         src = scratch if _target(key) else seed_dir
-        return archives.read_archive_meta(src / key.rsplit("/", 1)[-1])
+        return archive_io.read_archive_meta(src / key.rsplit("/", 1)[-1])
 
     monkeypatch.setattr(backfill_daily, "stream_observation", one_row_stream)
     monkeypatch.setattr(backfill_daily, "read_archive_meta", one_row_meta)

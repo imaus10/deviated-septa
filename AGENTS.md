@@ -71,16 +71,21 @@ through CloudFront OAC when `use_cloudfront=true`); `state/` + `archive/` are pr
    `route_id` (`static.route_for_trip`) + category.
 4. **UPSERT** into `ObservationsDB` (one row per `(trip_id, stop_sequence, service_date)`, latest
    prediction wins).
-5. **Archive elapsed dates** — any store date strictly before `current_sd` that isn't already on
-   S3 is written to `archive/observations/<sd>.parquet` and uploaded, then the local copy is
-   removed (S3 is the eternal ledger). Skipped if already present (exists-skip). Overwrite is
-   **fail-closed**: an existing archive is replaced only when its footer read succeeds and the
-   store still holds a full day (not mid-drain); an unreadable footer is skipped, never overwritten.
-6. **Prune** — dates older than the 7-date window are folded into the all-time baseline
-   (`all-baseline.json`), deleted from the store, and the daily chronicle is refreshed.
-7. **Rollup** — `rollup.build_current` builds `current.json` (periods hour/day/week/all, all
+5. **Rollup** — `rollup.build_current` builds `current.json` (periods hour/day/week/all, all
    data-driven: `current_service_date` = newest service date in the feed, never wall-clock).
-8. **Uploads** are best-effort (warn, never crash). `s3.upload` retries once.
+6. **Uploads** are best-effort (warn, never crash). `s3.upload` retries once.
+
+### Archive pass (hourly) — `archiver/main.py`
+
+1. **Archive elapsed dates** — any quiet store date strictly before `current_sd` that isn't
+   already on S3 is written to `archive/observations/<sd>.parquet` and uploaded, then the local
+   copy is removed (S3 is the eternal ledger). Skipped if already present (exists-skip).
+   Overwrite is **fail-closed**: an existing archive is replaced only when its footer read
+   succeeds and the store still holds a full day (not mid-drain); an unreadable footer aborts
+   the pass before any prune.
+2. **Prune** — dates older than the 7-date window are folded into the all-time baseline
+   (`all-baseline.json`), deleted from the store, and the daily chronicle is refreshed.
+3. **Uploads** are best-effort (warn, never crash). `s3.upload` retries once.
 
 ### Data integrity notes
 
@@ -101,11 +106,14 @@ through CloudFront OAC when `use_cloudfront=true`); `state/` + `archive/` are pr
 | `poller/main.py` | One poll cycle (steps above). |
 | `poller/gtfs_static.py` | `StaticDB` (SQLite stop_times+trips, point lookups + iteration), `check_and_update()`, `import_to_sqlite()`, `load_local_metadata()` (routes/stops/calendar only), `active_route_ids()`. |
 | `poller/gtfs_rt.py` | `fetch_trip_updates()` (retrying fetch+parse, raises `FeedUnavailable`), `extract_observations(feed, static)`, `infer_service_date`/`scheduled_to_ts`, `classify()`. |
-| `poller/state.py` | `ObservationsDB` (SQLite observations store), `load_archive()`, `last_service_date_for_routes()`, state.json. |
-| `poller/rollup.py` | `build_current()`, `prune_window()`, `refresh_daily_chronicle()`, baseline helpers. |
-| `poller/s3.py` | Upload/read S3 (explicit `S3_*` creds, never the default chain), pyarrow filesystem. |
-| `poller/archives.py` | Parquet writers/readers; consolidation-aware `build_registries()` (active open-ended, dropped routes closed with observation-derived `valid_to` windows, existing rows never deleted/reopened). |
 | `poller/route_geometries.py` | Spider-walk polyline generator: `build_geometries(static, metadata)` streams stop_times from StaticDB. |
+| `archiver/main.py` | Hourly raw-archive + prune pass (steps above). |
+| `core/state.py` | `ObservationsDB` (SQLite observations store), `load_archive()`, `last_service_date_for_routes()`, state.json. |
+| `core/rollup.py` | `build_current()`, `prune_window()`, `refresh_daily_chronicle()`, baseline helpers. |
+| `core/s3.py` | Upload/read S3 (explicit `S3_*` creds, never the default chain), pyarrow filesystem. |
+| `core/archive_io.py` | Parquet writers/readers; consolidation-aware `build_registries()` (active open-ended, dropped routes closed with observation-derived `valid_to` windows, existing rows never deleted/reopened). |
+| `core/paths.py` | Canonical `DATA_DIR`/`STATE_DIR`/`STATIC_DB` paths with optional `SEPTA_DATA_DIR`/`SEPTA_STATE_DIR` overrides. |
+| `core/constants.py` | Shared route-scope, on-time-window, archive, and prune constants. |
 | `scripts/restore_state.py` | Rebuild local state from the S3 ledger (bootstrap/DR); streams parquet in bounded batches. Enumerates dates from the union of S3 archives + S3 dailies + local dailies so a date is never dropped because its archive went missing; folded dates prefer the S3 **daily chronicle** (parquet only when no daily exists, a staged local daily as the last resort, which is then re-uploaded to S3); a full restore wipes local baseline and *stages* `daily/` (removed only on success) so it can neither double-count nor destroy a date's last copy. |
 | `scripts/backfill_daily.py` | Rebuild a missing `state/daily/<sd>.json` from its raw archive. Dry-run default. Fail-closed: refuses to overwrite an existing daily, an unreadable footer, a row-count/category mismatch, or a short archive next to its neighbours. |
 
@@ -154,8 +162,10 @@ Frontend reads root `.env` via Vite's `envDir: '..'`. `VITE_PUBLIC_URL` is the S
 
 | Variable | Used by | Purpose |
 |----------|---------|---------|
-| `S3_BUCKET` | Poller/scripts | S3 bucket name (`deviated-septa-dev` or `-prod`) |
-| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | Poller/scripts | Poller IAM creds (explicit, never default chain) |
+| `S3_BUCKET` | Poller/archiver/scripts | S3 bucket name (`deviated-septa-dev` or `-prod`) |
+| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | Poller/archiver/scripts | Poller IAM creds (explicit, never default chain) |
+| `SEPTA_DATA_DIR` | Poller/scripts | Override GTFS data directory (default `ingestion/data`) |
+| `SEPTA_STATE_DIR` | Poller/archiver/scripts | Override local state directory (default `ingestion/state`) |
 | `VITE_PUBLIC_URL` | Frontend | S3 `public/` URL (CloudFront domain or bucket endpoint) |
 
 Prod S3 creds live in `.env.prod` (gitignored); the poller/restore scripts load it via

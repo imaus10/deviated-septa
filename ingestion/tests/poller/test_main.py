@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 
 import poller.main as main
-from poller.state import ObservationsDB
+from core.state import ObservationsDB
 
 
 def _row(service_date, day=1):
@@ -64,12 +64,12 @@ def test_refresh_static_derived_closes_dropped_route(monkeypatch, tmp_path):
     monkeypatch.setattr(main.s3, "object_exists", lambda key: False)  # no existing ledger yet
     monkeypatch.setattr(main.s3, "upload", lambda key, path, **meta: uploaded.append(key) or True)
     monkeypatch.setattr(
-        main.archives,
+        main.archive_io,
         "write_routes_registry",
         lambda routes, d: captured.setdefault("routes", routes) or tmp_path / "routes.parquet",
     )
     monkeypatch.setattr(
-        main.archives,
+        main.archive_io,
         "write_stops_registry",
         lambda stops, d: captured.setdefault("stops", stops) or tmp_path / "stops.parquet",
     )

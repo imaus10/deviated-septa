@@ -4,7 +4,7 @@ Builds one full-coverage polyline per bus/trolley route (every stop the route
 serves lies on its line) using a "spider" walk over the stop graph derived from
 the GTFS static tables.
 
-This module operates on the local static feed (post-Neon) — no database. The
+This module operates on the local static feed — no database. The
 poller calls `build_geometries(static, metadata)` on static refresh to emit
 `public/geometries.json`.
 """

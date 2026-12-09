@@ -2,7 +2,7 @@
 """Regenerate a missing daily chronicle entry (state/daily/<service_date>.json) from its
 raw archive, and publish it to the eternal ledger.
 
-The daily chronicle is a totals-only snapshot the poller rewrites whenever the
+The daily chronicle is a totals-only snapshot the archiver rewrites whenever the
 store advances for a service date, and uploads best-effort. Because the upload
 never crashes the poll and the local copy is deleted once the date drains, a
 single transient upload failure at finalization time loses that date's chronicle
@@ -30,20 +30,16 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
-from dotenv import load_dotenv
-
 INGESTION_DIR = Path(__file__).resolve().parents[1]
 if str(INGESTION_DIR) not in sys.path:
     sys.path.insert(0, str(INGESTION_DIR))
 
-import poller.s3 as s3
-from poller.archives import read_archive_meta, stream_observation
-from poller.constants import CATEGORY_COUNT_KEYS, EASTERN
-from poller.rollup import accumulate_totals, write_json
+import core.s3 as s3
+from core.archive_io import read_archive_meta, stream_observation
+from core.constants import CATEGORY_COUNT_KEYS, EASTERN
+from core.paths import STATE_DIR
+from core.rollup import accumulate_totals, write_json
 
-load_dotenv(INGESTION_DIR.parent / ".env")
-
-STATE_DIR = INGESTION_DIR / "state"
 OBSERVATION_PREFIX = "archive/observations"
 DAILY_PREFIX = "state/daily/"
 # A date whose archive has fewer rows than this fraction of its neighbours is

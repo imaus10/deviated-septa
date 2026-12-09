@@ -13,34 +13,26 @@ the last 7 service dates; 'all' = all-time baseline + whatever the store
 still holds. The store keeps only the 7-date window, so local disk stays
 bounded; S3 (state/daily/, state/all-baseline.json) is the eternal chronicle.
 
-Raw parquet archives and the window prune run in poller.archiver. Local
-state/ files are always the source of truth; S3 uploads are best-effort
-(warn, never crash the cycle).
+Raw parquet archives and the window prune run in archiver. Local state/ files
+are always the source of truth; S3 uploads are best-effort (warn, never crash
+the cycle).
 """
 
 import gzip
 import sys
 import time
 from datetime import datetime, timezone
-from pathlib import Path
 
-from dotenv import load_dotenv
+import core.archive_io as archive_io
+import core.s3 as s3
+from core.constants import EASTERN
+from core.paths import DATA_DIR, STATIC_DB, STATE_DIR
+from core.rollup import build_current, write_json
+from core.state import ObservationsDB, save_state
 
-import poller.archives as archives
 import poller.gtfs_rt as gtfs_rt
 import poller.gtfs_static as gtfs_static
 import poller.route_geometries as route_geometries
-import poller.s3 as s3
-from poller.constants import EASTERN
-from poller.rollup import build_current, write_json
-from poller.state import ObservationsDB, save_state
-
-ROOT = Path(__file__).resolve().parent.parent
-DATA_DIR = ROOT / "data"
-STATE_DIR = ROOT / "state"
-STATIC_DB = STATE_DIR / "static.db"
-
-load_dotenv(ROOT.parent / ".env")
 
 CURRENT_CACHE_CONTROL = "max-age=55, stale-while-revalidate=5"
 PARQUET_CONTENT_TYPE = "application/vnd.apache.parquet"
@@ -58,7 +50,7 @@ def _existing_registry(key: str) -> dict:
     """Registry rows already on S3 ({} if none yet)."""
     if not s3.object_exists(key):
         return {}
-    return archives.read_registry(s3.full_path(key), filesystem=s3.filesystem())
+    return archive_io.read_registry(s3.full_path(key), filesystem=s3.filesystem())
 
 
 def _refresh_static_derived(metadata, static, db) -> None:
@@ -83,7 +75,7 @@ def _refresh_static_derived(metadata, static, db) -> None:
         rid: (None, service_date)
         for rid, service_date in db.last_service_date_for_routes(dropped).items()
     }
-    routes, stops = archives.build_registries(
+    routes, stops = archive_io.build_registries(
         metadata,
         active_routes=active_routes,
         existing_routes=existing_routes,
@@ -91,9 +83,9 @@ def _refresh_static_derived(metadata, static, db) -> None:
         existing_stops=_existing_registry("archive/stops.parquet"),
     )
     archive_dir = STATE_DIR / "archive"
-    routes_path = archives.write_routes_registry(routes, str(archive_dir))
+    routes_path = archive_io.write_routes_registry(routes, str(archive_dir))
     s3.upload("archive/routes.parquet", routes_path, content_type=PARQUET_CONTENT_TYPE)
-    stops_path = archives.write_stops_registry(stops, str(archive_dir))
+    stops_path = archive_io.write_stops_registry(stops, str(archive_dir))
     s3.upload("archive/stops.parquet", stops_path, content_type=PARQUET_CONTENT_TYPE)
     print(
         f"  [registries] {len(routes)} routes ({len(route_windows)} closed), "

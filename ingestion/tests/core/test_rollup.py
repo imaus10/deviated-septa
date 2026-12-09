@@ -1,7 +1,7 @@
 import json
 from datetime import date, datetime, timezone
 
-from poller.rollup import (
+from core.rollup import (
     add_to_baseline,
     build_current,
     finalize_day,
@@ -15,7 +15,7 @@ from poller.rollup import (
     save_baseline,
     write_json,
 )
-from poller.state import ObservationsDB
+from core.state import ObservationsDB
 
 STATIC = {
     "routes": {

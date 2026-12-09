@@ -10,7 +10,7 @@ import pathlib
 import pyarrow.fs as pyarrow_fs
 import pytest
 
-import poller.s3 as s3
+import core.s3 as s3
 
 
 class _NoSuchKey(Exception):

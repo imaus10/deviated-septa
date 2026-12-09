@@ -6,7 +6,7 @@ import httpx
 from google.protobuf.message import DecodeError
 from google.transit import gtfs_realtime_pb2
 
-from poller.constants import (
+from core.constants import (
     EARLY_TOLERANCE_SECONDS,
     EASTERN,
     LATE_TOLERANCE_SECONDS,

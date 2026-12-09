@@ -1,6 +1,6 @@
 from datetime import date, datetime, timezone
 
-from poller.state import (
+from core.state import (
     DEFAULT_STATE,
     ObservationsDB,
     load_state,

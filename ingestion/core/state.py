@@ -15,7 +15,7 @@ import pathlib
 import sqlite3
 from datetime import datetime
 
-from poller.constants import EARLY_TOLERANCE_SECONDS, LATE_TOLERANCE_SECONDS
+from core.constants import EARLY_TOLERANCE_SECONDS, LATE_TOLERANCE_SECONDS
 
 DEFAULT_STATE = {"service_date": None, "last_poll_ts": None}
 
