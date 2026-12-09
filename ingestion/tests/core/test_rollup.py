@@ -209,7 +209,7 @@ class TestPruneWindow:
             db.close()
 
 
-class TestIncrementalPrune:
+class TestPruneDrain:
     def _drainable_db(self, tmp_path):
         db = ObservationsDB(tmp_path / "obs.db")
         rows = [
@@ -226,27 +226,47 @@ class TestIncrementalPrune:
         db.upsert(rows)
         return db
 
-    def test_drains_over_multiple_calls(self, tmp_path):
+    def _simulate_interrupted_drain(self, db, tmp_path, remaining=20):
+        finalize_day(db, "2026-08-10", str(tmp_path))
+        daily = load_daily(str(tmp_path), "2026-08-10")
+        baseline = add_to_baseline(load_baseline(str(tmp_path)), daily)
+        save_baseline(str(tmp_path), baseline)
+        while db.count("2026-08-10") > remaining:
+            db.delete_service_date_batch("2026-08-10", 5)
+        return baseline
+
+    def test_drains_in_one_call(self, tmp_path):
         db = self._drainable_db(tmp_path)
         try:
             finalize_day(db, "2026-08-10", str(tmp_path))
-            baseline, changed = prune_window(db, str(tmp_path), "2026-08-20", delete_limit=5)
+            baseline, changed = prune_window(
+                db, str(tmp_path), "2026-08-20", delete_limit=5, pause_seconds=0
+            )
             assert changed
             assert baseline["routes"]["bus42"]["total_observations"] == 25
-            assert db.count("2026-08-10") == 20
-            assert (tmp_path / "daily" / "2026-08-10.json").exists()
+            assert db.count("2026-08-10") == 0
+            assert not (tmp_path / "daily" / "2026-08-10.json").exists()
+            assert [service_date for service_date, _ in db.service_date_stats()] == [
+                "2026-08-19", "2026-08-20",
+            ]
+            # prune_window persists the fold before removing the daily.
+            baseline = json.loads((tmp_path / "all-baseline.json").read_text())
+            assert baseline["max_service_date"] == "2026-08-10"
+            assert baseline["routes"]["bus42"]["total_observations"] == 25
+        finally:
+            db.close()
 
-            baseline, changed = prune_window(db, str(tmp_path), "2026-08-20",
-                                             baseline=baseline, delete_limit=5)
+    def test_resumes_an_interrupted_drain(self, tmp_path):
+        db = self._drainable_db(tmp_path)
+        try:
+            self._simulate_interrupted_drain(db, tmp_path)
+            baseline, changed = prune_window(
+                db, str(tmp_path), "2026-08-20", delete_limit=5, pause_seconds=0
+            )
             assert not changed
             assert baseline["routes"]["bus42"]["total_observations"] == 25
-            assert db.count("2026-08-10") == 15
-
-            while db.count("2026-08-10"):
-                prune_window(db, str(tmp_path), "2026-08-20",
-                             baseline=baseline, delete_limit=5)
+            assert db.count("2026-08-10") == 0
             assert not (tmp_path / "daily" / "2026-08-10.json").exists()
-            assert [service_date for service_date, _ in db.service_date_stats()] == ["2026-08-19", "2026-08-20"]
         finally:
             db.close()
 
@@ -254,9 +274,12 @@ class TestIncrementalPrune:
         db = self._drainable_db(tmp_path)
         try:
             finalize_day(db, "2026-08-10", str(tmp_path))
-            baseline, _ = prune_window(db, str(tmp_path), "2026-08-20", delete_limit=5)
-            save_baseline(str(tmp_path), baseline)
-            baseline, changed = prune_window(db, str(tmp_path), "2026-08-20", delete_limit=5)
+            baseline, _ = prune_window(
+                db, str(tmp_path), "2026-08-20", delete_limit=5, pause_seconds=0
+            )
+            baseline, changed = prune_window(
+                db, str(tmp_path), "2026-08-20", delete_limit=5, pause_seconds=0
+            )
             assert not changed
             assert baseline["routes"]["bus42"]["total_observations"] == 25
         finally:
@@ -265,11 +288,9 @@ class TestIncrementalPrune:
     def test_all_no_double_count_mid_drain(self, tmp_path):
         db = self._drainable_db(tmp_path)
         try:
-            finalize_day(db, "2026-08-10", str(tmp_path))
-            baseline, _ = prune_window(db, str(tmp_path), "2026-08-20", delete_limit=5)
-            save_baseline(str(tmp_path), baseline)
+            self._simulate_interrupted_drain(db, tmp_path)
             current = build_current(db, STATIC, str(tmp_path), now=NOW)
-            # 08-10 is folded (25 obs) and still draining (20 store rows) — `all`
+            # 08-10 is folded (25 obs) and still has 20 store rows — `all`
             # must count it once from the baseline, not via the store too.
             assert current["periods"]["all"]["routes"]["bus42"]["total_observations"] == 27
             assert current["data_range"]["min"] == "2026-08-10"
@@ -280,11 +301,15 @@ class TestIncrementalPrune:
         db = self._drainable_db(tmp_path)
         try:
             finalize_day(db, "2026-08-10", str(tmp_path))
-            baseline, _ = prune_window(db, str(tmp_path), "2026-08-20", delete_limit=5)
-            stats = db.service_date_stats()  # stale: still lists 08-10 (mid-drain)
-            while db.count("2026-08-10"):
-                prune_window(db, str(tmp_path), "2026-08-20",
-                             baseline=baseline, delete_limit=5)
+            stats = db.service_date_stats()
+            daily = load_daily(str(tmp_path), "2026-08-10")
+            # Simulate a daily that is behind the store's max poll, as it would
+            # be if the drain began before the last refresh.
+            daily["as_of_poll"] = dict(stats)["2026-08-10"] - 1
+            write_json(daily, tmp_path / "daily" / "2026-08-10.json")
+            baseline = add_to_baseline(load_baseline(str(tmp_path)), daily)
+            save_baseline(str(tmp_path), baseline)
+            db.drain_service_date("2026-08-10", batch_size=5, pause_seconds=0)
 
             # With the guard, the folded/drained date is left alone.
             rewritten = refresh_daily_chronicle(
@@ -292,7 +317,7 @@ class TestIncrementalPrune:
                 stats=stats, folded_through=baseline.get("max_service_date"),
             )
             assert "2026-08-10" not in rewritten
-            assert not (tmp_path / "daily" / "2026-08-10.json").exists()
+            assert (tmp_path / "daily" / "2026-08-10.json").exists()
 
             # Without the guard, the stale stats re-finalize it against the now
             # empty store — the bug that emptied 09-03/09-04.

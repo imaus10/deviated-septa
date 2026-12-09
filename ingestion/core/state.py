@@ -13,6 +13,7 @@ written by the storage phase, not here.
 import json
 import pathlib
 import sqlite3
+import time
 from datetime import datetime
 
 from core.constants import EARLY_TOLERANCE_SECONDS, LATE_TOLERANCE_SECONDS
@@ -266,46 +267,49 @@ class ObservationsDB:
         """Full rows for a service date (kept for small callers/tests)."""
         return list(self.iter_day(service_date))
 
-    def delete_service_date(self, service_date, batch=50000) -> int:
-        """Drop all rows for a service date in batches (commits between chunks).
-
-        A single DELETE of ~800K rows writes a ~270MB WAL that can't checkpoint
-        on a slow card; chunking keeps the WAL small so each commit's
-        auto-checkpoint completes. Returns rows deleted, logging progress so
-        the (minutes-long) prune announces itself instead of looking hung.
-        """
-        service_date = to_iso_date(service_date)
-        deleted = 0
-        print(f"  [prune] {service_date}: deleting", end="", flush=True)
-        while True:
-            cur = self.conn.execute(
-                "DELETE FROM observations WHERE service_date = ? AND trip_id IN ("
-                "  SELECT trip_id FROM observations WHERE service_date = ? LIMIT ?)",
-                (service_date, service_date, batch),
-            )
-            self.conn.commit()
-            deleted += cur.rowcount
-            print(".", end="", flush=True)
-            if cur.rowcount < batch:
-                print(f" [{deleted:,} rows]", flush=True)
-                return deleted
-
-    def delete_service_date_chunk(self, service_date, limit) -> int:
+    def delete_service_date_batch(self, service_date, limit) -> int:
         """Delete up to `limit` rows for a service date; commit + return count.
 
-        One committed chunk — the incremental prune calls this once per archiver
-        run so an aged-out date drains over many runs instead of stalling one pass.
-        Already-deleted rows are gone, so repeated calls always target fresh
-        rows; the date is fully drained when the caller sees count() == 0.
+        Deletes exact (trip_id, stop_sequence, service_date) rows, so a trip with
+        many stops cannot overshoot the batch. One small committed transaction
+        keeps the WAL bounded and releases SQLite's writer lock between chunks.
         """
         service_date = to_iso_date(service_date)
         cur = self.conn.execute(
-            "DELETE FROM observations WHERE service_date = ? AND trip_id IN ("
-            "  SELECT trip_id FROM observations WHERE service_date = ? LIMIT ?)",
-            (service_date, service_date, limit),
+            "DELETE FROM observations "
+            "WHERE (trip_id, stop_sequence, service_date) IN ("
+            "  SELECT trip_id, stop_sequence, service_date FROM observations "
+            "  WHERE service_date = ? LIMIT ?)",
+            (service_date, limit),
         )
         self.conn.commit()
         return cur.rowcount
+
+    def drain_service_date(
+        self, service_date, batch_size=50000, pause_seconds=0.0
+    ) -> int:
+        """Delete every row for a service date in bounded committed batches.
+
+        A full-day DELETE (~800K rows) writes a huge WAL that cannot checkpoint
+        on a slow card. This drains the date in one call, committing each batch
+        and yielding between them so the poller can take the writer lock.
+        Returns the total number of rows deleted.
+        """
+        service_date = to_iso_date(service_date)
+        deleted = 0
+        while True:
+            n = self.delete_service_date_batch(service_date, batch_size)
+            deleted += n
+            if n == 0:
+                return deleted
+            if pause_seconds:
+                time.sleep(pause_seconds)
+
+    def delete_service_date(self, service_date, batch=50000, pause_seconds=0.0) -> int:
+        """Drop all rows for a service date in bounded committed batches."""
+        return self.drain_service_date(
+            service_date, batch_size=batch, pause_seconds=pause_seconds
+        )
 
 
 def load_state(state_dir) -> dict:

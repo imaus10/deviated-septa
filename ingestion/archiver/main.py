@@ -1,8 +1,10 @@
 """Hourly raw-archive + prune pass.
 
 Archives every quiet, elapsed service date to S3 first, then folds/deletes
-dates that have aged out of the 7-date store window. If any archive fails, the
-prune is skipped so a raw ledger date is never deleted before it is durable.
+dates that have aged out of the 7-date store window. Each aged-out date is
+fully drained in this pass in bounded batches; cross-run draining is only crash
+recovery. If any archive fails, the prune is skipped so a raw ledger date is
+never deleted before it is durable.
 """
 
 import sys

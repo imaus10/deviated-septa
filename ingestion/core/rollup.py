@@ -21,8 +21,9 @@ current.json shape:
 The SQLite store keeps only the 7-date week window. `week` reads the store
 directly, so it always reflects in-progress and not-yet-pruned days. The
 all-time baseline is a fixed-size accumulator: every service date that ages
-out of the window is folded into it and drained incrementally (prune_window).
-A folded date may still have store rows draining out, so `all` excludes any
+out of the window is folded into it and drained in bounded batches
+(prune_window). A folded date may still have store rows if a drain was
+interrupted, so `all` excludes any
 store date already folded (d > baseline.max_service_date) from its rollup —
 the date is counted exactly once, from the baseline.
 
@@ -35,7 +36,12 @@ import json
 import pathlib
 from datetime import date, datetime, timedelta
 
-from core.constants import CATEGORY_COUNT_KEYS, EASTERN, PRUNE_DELETE_CHUNK
+from core.constants import (
+    CATEGORY_COUNT_KEYS,
+    EASTERN,
+    PRUNE_BATCH_PAUSE_SECONDS,
+    PRUNE_DELETE_CHUNK,
+)
 from core.state import to_iso_date
 
 TOTAL_KEYS = ("total_observations", *CATEGORY_COUNT_KEYS, "delay_sum")
@@ -146,8 +152,9 @@ def finalize_day(obs_db, service_date, state_dir, now=None, as_of_poll=None) -> 
 
 
 def prune_window(obs_db, state_dir, current_service_date, baseline=None, now=None, stats=None,
-                 delete_limit=PRUNE_DELETE_CHUNK) -> tuple[dict, bool]:
-    """Fold out-of-window service dates into the baseline, draining the store.
+                 delete_limit=PRUNE_DELETE_CHUNK,
+                 pause_seconds=PRUNE_BATCH_PAUSE_SECONDS) -> tuple[dict, bool]:
+    """Fold out-of-window service dates into the baseline, then drain the store.
 
     The store keeps only the 7-date week window (current_service_date through -6). Every
     older service date is folded into the all-time baseline and its rows +
@@ -156,12 +163,11 @@ def prune_window(obs_db, state_dir, current_service_date, baseline=None, now=Non
     baseline) for `all` purposes, since build_current excludes folded dates
     from its store rollup.
 
-    The store drain is incremental on purpose — each call deletes at most
-    `delete_limit` rows of each aged-out date (PRUNE_DELETE_CHUNK), one small
-    committed chunk that keeps the archiver pass bounded while the date drains
-    over many runs. The baseline fold comes from the date's finalized daily
-    archive (no store scan) and is saved by the caller exactly once, on the
-    archiver run that first sees the date age out.
+    A full date is drained in one call, in committed batches of `delete_limit`
+    rows (PRUNE_DELETE_CHUNK), pausing between batches so the poller can take
+    SQLite's writer lock. The baseline fold is saved *before* any local daily is
+    removed, so a crash mid-drain leaves the totals durable and the next run can
+    simply resume deleting. The caller still uploads the baseline afterward.
 
     `stats` is an optional precomputed service_date_stats() (the per-date MAX
     poll scan) so the caller can compute it once per archiver run instead of here.
@@ -171,10 +177,14 @@ def prune_window(obs_db, state_dir, current_service_date, baseline=None, now=Non
     baseline = baseline if baseline is not None else load_baseline(state_dir)
     window_low = date.fromisoformat(current_service_date) - timedelta(days=6)
     folded_through = baseline.get("max_service_date")
+    aged_out = [
+        (service_date, max_poll)
+        for service_date, max_poll in (stats or obs_db.service_date_stats())
+        if date.fromisoformat(service_date) < window_low
+    ]
+
     changed = False
-    for service_date, _ in (stats or obs_db.service_date_stats()):
-        if date.fromisoformat(service_date) >= window_low:
-            continue
+    for service_date, _ in aged_out:
         if not folded_through or service_date > folded_through:
             daily = load_daily(state_dir, service_date)
             totals = daily if daily else {"service_date": service_date, **build_totals(obs_db, service_date)}
@@ -183,13 +193,22 @@ def prune_window(obs_db, state_dir, current_service_date, baseline=None, now=Non
                 print(f"  [prune] folded {service_date} into baseline", flush=True)
             folded_through = service_date
             changed = True
-        n = obs_db.delete_service_date_chunk(service_date, delete_limit)
+
+    if changed:
+        # Make the fold durable before touching the local daily or store rows:
+        # a crash mid-drain must not leave a date folded only in memory.
+        save_baseline(state_dir, baseline)
+
+    for service_date, _ in aged_out:
+        n = obs_db.drain_service_date(
+            service_date, batch_size=delete_limit, pause_seconds=pause_seconds
+        )
         remaining = obs_db.count(service_date)
         if remaining == 0:
             daily = pathlib.Path(state_dir) / "daily" / f"{service_date}.json"
             if daily.exists():
                 daily.unlink()
-            print(f"  [prune] {service_date} fully pruned ({n:,} rows last chunk)", flush=True)
+            print(f"  [prune] {service_date} fully pruned ({n:,} rows)", flush=True)
         else:
             print(f"  [prune] {service_date}: {remaining:,} rows remain", flush=True)
     return baseline, changed
@@ -318,8 +337,8 @@ def build_current(obs_db, static: dict, state_dir, now=None, since_seconds: int 
     week = {"routes": week_routes, "stops": week_stops}
 
     baseline = load_baseline(state_dir)
-    # A date folded into the baseline during an incremental prune may still
-    # have store rows draining out; exclude it from the store rollup so `all`
+    # A date folded into the baseline during a prune may still have store rows
+    # if that drain was interrupted; exclude it from the store rollup so `all`
     # doesn't double-count it (it's already in the baseline). In steady state
     # nothing in the store is <= baseline.max_service_date, so the exclusion
     # is a no-op. The store is pruned to the same 7-date window as `week`, so

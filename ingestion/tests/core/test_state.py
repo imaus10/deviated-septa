@@ -245,7 +245,30 @@ class TestLifecycle:
         finally:
             db.close()
 
-    def test_delete_service_date_chunk_commits_and_resumes(self, tmp_path):
+    def test_delete_service_date_batch_deletes_exact_rows(self, tmp_path):
+        db = ObservationsDB(tmp_path / "obs.db")
+        try:
+            db.upsert(
+                [
+                    _row(trip_id="a", stop_seq=1, service_date=date(2026, 8, 18)),
+                    _row(trip_id="a", stop_seq=2, service_date=date(2026, 8, 18)),
+                    _row(trip_id="a", stop_seq=3, service_date=date(2026, 8, 18)),
+                    _row(trip_id="b", stop_seq=1, service_date=date(2026, 8, 18)),
+                    _row(trip_id="b", stop_seq=2, service_date=date(2026, 8, 18)),
+                    _row(trip_id="keep", service_date=date(2026, 8, 19)),
+                ]
+            )
+            # Trip-granular deletion would remove all three "a" rows here.
+            assert db.delete_service_date_batch("2026-08-18", 2) == 2
+            assert db.count("2026-08-18") == 3
+            assert db.count("2026-08-19") == 1
+            assert len(db.export_day("2026-08-18")) == 3
+        finally:
+            db.close()
+
+    def test_drain_service_date_deletes_all_in_batches(self, tmp_path, monkeypatch):
+        sleeps = []
+        monkeypatch.setattr("core.state.time.sleep", sleeps.append)
         db = ObservationsDB(tmp_path / "obs.db")
         try:
             db.upsert(
@@ -255,12 +278,12 @@ class TestLifecycle:
                 ]
                 + [_row(trip_id="keep", service_date=date(2026, 8, 19))]
             )
-            assert db.delete_service_date_chunk("2026-08-18", 10) == 10
-            assert db.count("2026-08-18") == 15
-            assert db.count("2026-08-19") == 1
-            assert db.delete_service_date_chunk("2026-08-18", 10) == 10
-            assert db.delete_service_date_chunk("2026-08-18", 10) == 5
+            assert db.drain_service_date(
+                "2026-08-18", batch_size=10, pause_seconds=0.05
+            ) == 25
             assert db.count("2026-08-18") == 0
+            assert db.count("2026-08-19") == 1
+            assert sleeps == [0.05, 0.05, 0.05]
         finally:
             db.close()
 

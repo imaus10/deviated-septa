@@ -84,7 +84,9 @@ through CloudFront OAC when `use_cloudfront=true`); `state/` + `archive/` are pr
    succeeds and the store still holds a full day (not mid-drain); an unreadable footer aborts
    the pass before any prune.
 2. **Prune** — dates older than the 7-date window are folded into the all-time baseline
-   (`all-baseline.json`), deleted from the store, and the daily chronicle is refreshed.
+   (`all-baseline.json`) and fully drained in one pass using bounded 20k-row delete
+   batches with a short yield between commits; the baseline is saved before local
+   dailies are removed, then the daily chronicle is refreshed.
 3. **Uploads** are best-effort (warn, never crash). `s3.upload` retries once.
 
 ### Data integrity notes
