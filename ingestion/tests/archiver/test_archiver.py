@@ -417,6 +417,37 @@ def test_main_writes_and_uploads_baseline_after_prune(monkeypatch, tmp_path):
     assert "state/all-baseline.json" in uploaded
 
 
+def test_main_reuploads_baseline_after_resumed_prune(
+    monkeypatch, tmp_path, capsys
+):
+    _main_setup(
+        monkeypatch,
+        tmp_path,
+        ["2026-08-01", "2026-09-10"],
+        "2026-09-10",
+    )
+    baseline_path = tmp_path / "all-baseline.json"
+    baseline_path.write_text(
+        json.dumps(
+            {"min_service_date": "2026-08-01", "max_service_date": "2026-08-01"}
+        )
+    )
+    uploaded = []
+
+    monkeypatch.setattr(archiver, "_archive_elapsed_dates", lambda *a, **k: True)
+    monkeypatch.setattr(archiver, "_backup_snapshots", lambda *a, **k: True)
+    monkeypatch.setattr(
+        archiver.s3, "upload", lambda key, path, **meta: uploaded.append(key) or True
+    )
+    monkeypatch.setattr(archiver, "prune_window", lambda *a, **k: ({}, False))
+    monkeypatch.setattr(archiver, "refresh_daily_chronicle", lambda *a, **k: [])
+
+    archiver.main()
+
+    assert "state/all-baseline.json" in uploaded
+    assert "baseline re-uploaded after resumed prune" in capsys.readouterr().out
+
+
 def test_main_finalizes_and_uploads_rewritten_daily(monkeypatch, tmp_path):
     _main_setup(
         monkeypatch,

@@ -286,6 +286,11 @@ def main():
             )
             return
 
+        window_low = date.fromisoformat(current_service_date) - timedelta(days=6)
+        had_aged_out = any(
+            date.fromisoformat(service_date) < window_low
+            for service_date, _ in stats
+        )
         t = time.perf_counter()
         baseline, pruned = prune_window(
             db,
@@ -294,10 +299,14 @@ def main():
             stats=stats,
             delete_limit=PRUNE_DELETE_CHUNK,
         )
+        baseline_path = STATE_DIR / "all-baseline.json"
         if pruned:
             save_baseline(str(STATE_DIR), baseline)
-            s3.upload("state/all-baseline.json", STATE_DIR / "all-baseline.json")
+            s3.upload("state/all-baseline.json", baseline_path)
             print("  baseline rolled up for aged-out service dates", flush=True)
+        elif had_aged_out and baseline_path.exists():
+            if s3.upload("state/all-baseline.json", baseline_path):
+                print("  baseline re-uploaded after resumed prune", flush=True)
         _log_time("prune", time.perf_counter() - t)
 
         t = time.perf_counter()

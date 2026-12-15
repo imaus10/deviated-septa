@@ -14,6 +14,6 @@ Environment=PYTHONUNBUFFERED=1
 ExecStart=/usr/bin/time -a -v -o /var/log/septa/archiver.time /opt/septa/current/ingestion/.venv/bin/python -m archiver
 MemoryMax=512M
 MemorySwapMax=0
-TimeoutStartSec=30min
+TimeoutStartSec=90min
 Nice=10
 IOSchedulingClass=idle
