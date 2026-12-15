@@ -157,17 +157,6 @@ Frontend reads root `.env` via Vite's `envDir: '..'`. `VITE_PUBLIC_URL` is the S
 - Cutover: `infra/digitalocean/cutover.py` stops the Pi, snapshots/transfers state, smoke-tests
   the droplet, and activates timers.
 
-### Raspberry Pi (legacy / cutover rollback)
-
-- User: `austinblanton`, host: `plant1.local` (Tailscale `pi@100.71.198.128`)
-- Repo: `/home/austinblanton/Desktop/deviated-septa`
-- Cutover stops and disables cron; keep the Pi state intact only for immediate rollback, not as
-  a long-term backup.
-- Old cron: `* * * * * timeout 420 flock -n /tmp/poller.lock sh -c 'cd /home/austinblanton/Desktop/deviated-septa/ingestion && uv run python -m poller.main' >> /tmp/poller.log 2>&1`
-- WiFi recovery: `nmcli connection modify "Verizon_CK4G7P" connection.autoconnect-retries -1` +
-  `ingestion/scripts/wifi-watchdog.sh` from cron (pings, reconnects after 3 failures, reboots
-  after 6). Log: `/var/log/wifi-watchdog.log`.
-
 ### AWS infra (OpenTofu, `infra/aws/`)
 
 - Buckets `deviated-septa-{dev|prod}`, poller IAM user (bucket-scoped), monthly budget, optional
