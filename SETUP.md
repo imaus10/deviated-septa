@@ -88,7 +88,8 @@ After cutover, production runs on a DigitalOcean droplet; AWS S3 remains the dat
   state/data in `/var/lib/septa/{state,data}`.
 - Timers: poller every minute, archiver hourly at `:30`. `deploy` does not enable timers;
   `activate` does after cutover verification.
-- Logs/timing: `journalctl -u septa-poller -u septa-archiver`; `/var/log/septa/*.time`.
+- Logs/timing: `journalctl -u septa-poller -u septa-archiver`; `/var/log/septa/*.time`
+  (daily rotation, 14 kept, 10M max).
 - Cutover: `infra/digitalocean/cutover.py` stops the Pi, snapshots/transfers state, smoke-tests
   the droplet, and activates timers. Never run `restore_state` after copying Pi state.
 

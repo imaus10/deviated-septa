@@ -28,6 +28,10 @@ write_files:
     permissions: '0644'
     encoding: b64
     content: ${ssh_hardening_b64}
+  - path: /opt/septa/bootstrap/logrotate/septa
+    permissions: '0644'
+    encoding: b64
+    content: ${logrotate_septa_b64}
   - path: /opt/septa/bootstrap/systemd/septa-poller.service
     permissions: '0644'
     encoding: b64

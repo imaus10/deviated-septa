@@ -152,7 +152,8 @@ Frontend reads root `.env` via Vite's `envDir: '..'`. `VITE_PUBLIC_URL` is the S
   (`0600`).
 - Timers: `septa-poller.timer` every minute; `septa-archiver.timer` hourly at `:30`. `deploy`
   does not enable timers; `activate` does after cutover verification.
-- Logs: `journalctl -u septa-poller -u septa-archiver`; timing in `/var/log/septa/*.time`.
+- Logs: `journalctl -u septa-poller -u septa-archiver`; timing in `/var/log/septa/*.time`
+  (daily rotation, 14 kept, 10M max).
 - Root SSH from the operator laptop stays key-only; CI uses the restricted `deploy` user.
 - Cutover: `infra/digitalocean/cutover.py` stops the Pi, snapshots/transfers state, smoke-tests
   the droplet, and activates timers.

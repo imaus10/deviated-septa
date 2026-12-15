@@ -10,6 +10,7 @@ locals {
     septa_activate_b64       = base64encode(file("${path.module}/bin/septa-activate"))
     sudoers_b64              = base64encode(file("${path.module}/sudoers/septa-deploy"))
     ssh_hardening_b64        = base64encode(file("${path.module}/ssh/99-septa-hardening.conf"))
+    logrotate_septa_b64      = base64encode(file("${path.module}/logrotate/septa"))
     poller_service_b64       = base64encode(file("${path.module}/systemd/septa-poller.service"))
     poller_timer_b64         = base64encode(file("${path.module}/systemd/septa-poller.timer"))
     archiver_service_b64     = base64encode(file("${path.module}/systemd/septa-archiver.service"))

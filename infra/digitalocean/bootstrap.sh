@@ -15,6 +15,7 @@ SYSTEMD_SRC="$SCRIPT_DIR/systemd"
 BIN_SRC="$SCRIPT_DIR/bin"
 SSH_SRC="$SCRIPT_DIR/ssh"
 SUDOERS_SRC="$SCRIPT_DIR/sudoers"
+LOGROTATE_SRC="$SCRIPT_DIR/logrotate"
 
 usage() {
   cat <<'EOF'
@@ -37,7 +38,7 @@ Options:
   --enable                  Enable and start the poller and archiver timers
   -h, --help                Show this help
 
-The script expects its sibling systemd/, bin/, sudoers/, and ssh/ directories.
+The script expects its sibling systemd/, bin/, sudoers/, logrotate/, and ssh/ directories.
 SSH hardening preserves root key-only access and adds the restricted deploy key.
 It does not copy static.db or restore state. --prepare-host leaves the env to CI
 and installs the timers without enabling them.
@@ -175,6 +176,7 @@ STATIC_FILES=(
   "$BIN_SRC/septa-activate"
   "$SUDOERS_SRC/septa-deploy"
   "$SSH_SRC/99-septa-hardening.conf"
+  "$LOGROTATE_SRC/septa"
 )
 for file in "${STATIC_FILES[@]}"; do
   [[ -f "$file" ]] || die "missing bootstrap file: $file"
@@ -254,6 +256,7 @@ install -m 0644 \
   "$SYSTEMD_SRC/septa-archiver.service" \
   "$SYSTEMD_SRC/septa-archiver.timer" \
   "$SERVICE_DIR/"
+install -m 0644 "$LOGROTATE_SRC/septa" /etc/logrotate.d/septa
 systemctl daemon-reload
 
 DEPLOY_USER=deploy
