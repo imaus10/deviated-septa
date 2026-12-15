@@ -159,7 +159,7 @@ def delete_object(
     bucket: str | None = None,
     client=None,
 ) -> None:
-    """Delete s3://bucket/key. Not used by the poll cycle — recovery tooling only."""
+    """Delete s3://bucket/key (recovery + live-snapshot cleanup)."""
     bucket = bucket or os.environ["S3_BUCKET"]
     client = client or _make_client()
     client.delete_object(Bucket=bucket, Key=key)

@@ -1,8 +1,9 @@
 #!/usr/bin/env python
 """Rebuild local state from the S3 parquet eternal ledger (bootstrap + DR).
 
-Streams each archive/observations/<service_date>.parquet directly from S3 (via pyarrow,
-one row group at a time — no local download/staging), keeps the 7-date store
+Streams each raw date directly from S3 (archive/observations/<service_date>.parquet,
+or state/snapshot/<service_date>.parquet for a current/unarchived date) via pyarrow,
+one row group at a time — no local download/staging. Keeps the 7-date store
 window as raw rows, folds older dates into the all-time baseline, then runs the
 same rollup tail as the live poller (daily chronicle + current.json + state) and
 uploads the resulting artifacts.
@@ -14,9 +15,10 @@ predate the chronicle. That keeps a restore faithful to the live baseline even
 where a raw archive is known-short (2026-09-08: parquet lost rows, the daily and
 baseline retain the full totals); the restore warns when the two disagree.
 
-Dates are enumerated from the union of all three sources — S3 archives, S3
-dailies, and local dailies — so a date whose raw archive went missing is still
-restored from whatever totals survived instead of being silently dropped. A full
+Dates are enumerated from the union of all sources — S3 archives, S3
+snapshots, S3 dailies, and local dailies — so a date whose raw archive went
+missing is still restored from whatever survived instead of being silently
+dropped. A full
 restore rebuilds from scratch (so it can never double-count over an existing
 state) but *stages* local dailies rather than deleting them, and if a date's only
 remaining record is a local daily, it is folded and re-uploaded to S3.
@@ -41,7 +43,7 @@ if str(INGESTION_DIR) not in sys.path:
 
 import core.s3 as s3
 from core.archive_io import OBSERVATION_COLUMNS, read_archive_meta, stream_observation
-from core.constants import EASTERN
+from core.constants import EASTERN, SNAPSHOT_PREFIX
 from core.paths import DATA_DIR, STATE_DIR
 from core.rollup import (
     accumulate_totals,
@@ -116,6 +118,12 @@ def _archive_date_set() -> set[date]:
     return {date.fromisoformat(k.split("/")[-1][:10]) for k in keys}
 
 
+def _snapshot_date_set() -> set[date]:
+    """Dates that have a snapshot on S3, from the listing itself."""
+    keys = [k for k in s3.list_objects(SNAPSHOT_PREFIX) if k.endswith(".parquet")]
+    return {date.fromisoformat(k.split("/")[-1][:10]) for k in keys}
+
+
 def _s3_daily_dates() -> list[date]:
     """Service dates that have a daily chronicle on S3 (no raw archive required)."""
     return sorted(
@@ -135,22 +143,29 @@ def _local_daily_dates() -> list[date]:
     )
 
 
-def _restorable_dates(only: date | None) -> tuple[list[date], set[date]]:
-    """Every service date with surviving records, plus the subset that has a raw
-    archive on S3.
+def _restorable_dates(
+    only: date | None,
+) -> tuple[list[date], set[date], set[date]]:
+    """Every service date with surviving records, plus archive/snapshot subsets.
 
     The raw archive listing alone is not a safe universe of dates: an archive can
-    go missing (external deletion, a lifecycle rule, a bad overwrite) while the
-    daily chronicle — on S3 or locally — still holds the finalized totals.
+    go missing (external deletion, a lifecycle rule, a bad overwrite) while a
+    snapshot, the daily chronicle, or a local daily still holds the data.
     Enumerating only archives would make such a date invisible, and the full
-    restore would then also stage away the local copy. Union all three sources so
-    a date is restored from whatever survived, and never silently dropped.
+    restore would then also stage away the local copy. Union every source so a
+    date is restored from whatever survived, and never silently dropped.
     """
     archive_dates = _archive_date_set()
-    dates = archive_dates | set(_s3_daily_dates()) | set(_local_daily_dates())
+    snapshot_dates = _snapshot_date_set()
+    dates = (
+        archive_dates
+        | snapshot_dates
+        | set(_s3_daily_dates())
+        | set(_local_daily_dates())
+    )
     if only:
         dates = {d for d in dates if d == only}
-    return sorted(dates), dates & archive_dates
+    return sorted(dates), dates & archive_dates, dates & snapshot_dates
 
 
 # ---------------------------------------------------------------------------
@@ -186,16 +201,17 @@ def _fold_from_daily(baseline: dict, service_date: str, key: str, fs) -> bool | 
         return None
     add_to_baseline(baseline, daily)
     daily_total = sum(t.get("total_observations", 0) for t in (daily.get("routes") or {}).values())
-    try:
-        _as_of, archive_rows = read_archive_meta(s3.full_path(key), filesystem=fs)
-        if archive_rows is not None and archive_rows < daily_total:
-            log(
-                f"  {service_date}: WARNING daily totals ({daily_total:,}) exceed raw archive "
-                f"rows ({archive_rows:,}) — raw ledger is short for this date; "
-                f"folding the daily totals"
-            )
-    except Exception as e:  # archive unreadable / missing — daily totals still authoritative
-        log(f"  {service_date}: could not read archive row count ({type(e).__name__}: {e})")
+    if key:
+        try:
+            _as_of, archive_rows = read_archive_meta(s3.full_path(key), filesystem=fs)
+            if archive_rows is not None and archive_rows < daily_total:
+                log(
+                    f"  {service_date}: WARNING daily totals ({daily_total:,}) exceed raw "
+                    f"rows ({archive_rows:,}) — raw ledger is short for this date; "
+                    f"folding the daily totals"
+                )
+        except Exception as e:  # raw unreadable / missing — daily totals still authoritative
+            log(f"  {service_date}: could not read raw row count ({type(e).__name__}: {e})")
     log(f"  {service_date}: folded totals from daily chronicle")
     return True
 
@@ -265,44 +281,52 @@ def _reupload_local_daily(service_date: str, daily_dir: Path) -> bool:
     return False
 
 
-def _store_window_date(db, service_date: str, key: str, fs, local_daily_dir,
-                      has_archive: bool) -> None:
+def _raw_source(key: str) -> str:
+    return "snapshot" if key.startswith(SNAPSHOT_PREFIX) else "archive"
+
+
+def _store_window_date(db, service_date: str, raw_key: str | None, fs,
+                       local_daily_dir) -> None:
     """Load a window date's raw rows into the store.
 
-    A window date with no raw archive cannot be reconstructed, and its totals are
-    deliberately NOT folded into the baseline: prune only folds dates newer than
-    `baseline.max_service_date`, so advancing that marker past still-unfolded store
-    dates would strand them in between — they'd age out and drain without ever
-    being folded, losing their totals. The day is flagged instead, and its totals
-    stay recoverable from the daily chronicle (re-uploaded from local if needed).
+    A window date with no raw archive or snapshot cannot be reconstructed,
+    and its totals are deliberately NOT folded into the baseline: prune only
+    folds dates newer than `baseline.max_service_date`, so advancing that marker
+    past still-unfolded store dates would strand them in between — they'd age out
+    and drain without ever being folded, losing their totals. The day is flagged
+    instead, and its totals stay recoverable from the daily chronicle
+    (re-uploaded from local if needed).
     """
-    if has_archive:
+    if raw_key:
         rows = 0
-        for batch in stream_observation(s3.full_path(key), filesystem=fs):
+        for batch in stream_observation(s3.full_path(raw_key), filesystem=fs):
             db.load_archive(_row_tuples(batch))
             rows += batch.num_rows
-        log(f"  {service_date}: stored {rows} rows")
+        log(f"  {service_date}: stored {rows} rows from {_raw_source(raw_key)}")
         return
     if not read_s3_daily(service_date):
         _reupload_local_daily(service_date, local_daily_dir)
-    log(f"  {service_date}: WARNING no raw archive on S3 — store window has no rows for this "
-        f"date; totals remain in the daily chronicle")
+    log(f"  {service_date}: WARNING no raw archive or snapshot on S3 — store window "
+        f"has no rows for this date; totals remain in the daily chronicle")
 
 
-def _fold_date(baseline: dict, service_date: str, key: str, fs, local_daily_dir,
-               has_archive: bool) -> None:
+def _fold_date(baseline: dict, service_date: str, raw_key: str | None, fs,
+               local_daily_dir) -> None:
     """Fold an out-of-window date into the baseline, preferring the most
-    authoritative surviving source: S3 daily > S3 parquet > local daily."""
-    if _fold_from_daily(baseline, service_date, key, fs):
+    authoritative surviving source: S3 daily > raw archive/snapshot > local daily."""
+    if _fold_from_daily(baseline, service_date, raw_key, fs):
         return
-    if has_archive:
+    if raw_key:
         rows = 0
         routes, stops = {}, {}
-        for batch in stream_observation(s3.full_path(key), filesystem=fs):
+        for batch in stream_observation(s3.full_path(raw_key), filesystem=fs):
             accumulate_totals(routes, stops, batch)
             rows += batch.num_rows
         add_to_baseline(baseline, {"service_date": service_date, "routes": routes, "stops": stops})
-        log(f"  {service_date}: folded {rows} rows from parquet (no daily chronicle)")
+        log(
+            f"  {service_date}: folded {rows} rows from {_raw_source(raw_key)} "
+            f"(no daily chronicle)"
+        )
         return
     if local_daily_dir and _fold_from_local_daily(baseline, service_date, local_daily_dir):
         return
@@ -310,9 +334,12 @@ def _fold_date(baseline: dict, service_date: str, key: str, fs, local_daily_dir,
 
 
 def restore(args: argparse.Namespace) -> None:
-    dates, archive_dates = _restorable_dates(args.date)
+    dates, archive_dates, snapshot_dates = _restorable_dates(args.date)
     if not dates:
-        log("No restorable service dates found (S3 archives, S3 dailies, local dailies).")
+        log(
+            "No restorable service dates found "
+            "(S3 archives, S3 snapshots, S3 dailies, local dailies)."
+        )
         return
 
     mode = "dry-run" if args.dry_run else "APPLY"
@@ -360,12 +387,16 @@ def restore(args: argparse.Namespace) -> None:
     try:
         for d in dates:
             service_date = d.isoformat()
-            key = f"{OBSERVATION_PREFIX}/{service_date}.parquet"
-            has_archive = d in archive_dates
-            if d >= window_low:
-                _store_window_date(db, service_date, key, fs, local_daily_dir, has_archive)
+            if d in archive_dates:
+                raw_key = f"{OBSERVATION_PREFIX}/{service_date}.parquet"
+            elif d in snapshot_dates:
+                raw_key = f"{SNAPSHOT_PREFIX}{service_date}.parquet"
             else:
-                _fold_date(baseline, service_date, key, fs, local_daily_dir, has_archive)
+                raw_key = None
+            if d >= window_low:
+                _store_window_date(db, service_date, raw_key, fs, local_daily_dir)
+            else:
+                _fold_date(baseline, service_date, raw_key, fs, local_daily_dir)
     except Exception:
         db.close()
         if stage_dir:

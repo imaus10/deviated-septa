@@ -4,6 +4,9 @@ from zoneinfo import ZoneInfo
 
 EASTERN = ZoneInfo("America/New_York")
 
+# S3 prefix for hourly current/unarchived snapshots.
+SNAPSHOT_PREFIX = "state/snapshot/"
+
 # On-time window: delay < -60s is early, delay > 300s is late.
 EARLY_TOLERANCE_SECONDS = -60
 LATE_TOLERANCE_SECONDS = 300

@@ -5,6 +5,10 @@ dates that have aged out of the 7-date store window. Each aged-out date is
 fully drained in this pass in bounded batches; cross-run draining is only crash
 recovery. If any archive fails, the prune is skipped so a raw ledger date is
 never deleted before it is durable.
+
+After the archive attempt, current/unarchived dates are snapshotted hourly to
+`state/snapshot/<service_date>.parquet`. That backup is best-effort and runs even
+when the archive pass fails, so a host loss cannot take the current day with it.
 """
 
 import sys
@@ -17,6 +21,7 @@ import core.s3 as s3
 from core.constants import (
     ARCHIVE_QUIET_WINDOW_MINUTES,
     PRUNE_DELETE_CHUNK,
+    SNAPSHOT_PREFIX,
 )
 from core.paths import STATE_DIR
 from core.rollup import prune_window, refresh_daily_chronicle, save_baseline
@@ -109,6 +114,122 @@ def _archive_elapsed_dates(
     return True
 
 
+def _snapshot_dates(db, current_service_date, stats, filesystem=None):
+    """Dates that need an hourly snapshot, as (service_date, max_poll) pairs.
+
+    The current date always needs one. An elapsed date needs one only while its
+    final archive is missing, unreadable, older than the store, or short of the
+    store's row count. Dates already archived through their max poll are skipped.
+    """
+    needed = []
+    fs = filesystem
+    for service_date, max_poll in stats:
+        if not max_poll:
+            continue
+        if service_date >= current_service_date:
+            needed.append((service_date, max_poll))
+            continue
+        if fs is None:
+            fs = s3.filesystem()
+        key = f"archive/observations/{service_date}.parquet"
+        try:
+            archived_poll, archived_rows = archive_io.read_archive_meta(
+                s3.full_path(key), filesystem=fs
+            )
+        except FileNotFoundError:
+            needed.append((service_date, max_poll))
+            continue
+        except Exception as e:
+            print(
+                f"  [snapshot] {key} metadata unreadable "
+                f"({type(e).__name__}: {e}) — backing up",
+                flush=True,
+            )
+            needed.append((service_date, max_poll))
+            continue
+        store_count = db.count(service_date)
+        if (
+            not archived_poll
+            or max_poll > archived_poll
+            or (archived_rows is not None and store_count > archived_rows)
+        ):
+            needed.append((service_date, max_poll))
+    return needed
+
+
+def _backup_snapshots(db, current_service_date, stats):
+    """Write/upload snapshots for current/unarchived dates; best-effort.
+
+    Final-archived dates have their snapshot keys removed. Upload/write/delete
+    failures warn but never fail the archiver: the eternal archive is still the
+    source of truth, and the snapshot prefix has a lifecycle rule as a backstop.
+    """
+    try:
+        needed = _snapshot_dates(
+            db, current_service_date, stats, filesystem=None
+        )
+    except Exception as e:
+        print(
+            f"  [snapshot] could not determine snapshot dates "
+            f"({type(e).__name__}: {e})",
+            flush=True,
+        )
+        return False
+
+    needed_dates = {service_date for service_date, _ in needed}
+    snapshot_dir = STATE_DIR / "snapshot"
+    ok = True
+    for service_date, max_poll in needed:
+        try:
+            rows = db.iter_day(service_date)
+            first = next(rows, None)
+            if first is None:
+                continue
+            path = archive_io.write_observations(
+                chain((first,), rows), str(snapshot_dir), as_of_poll=max_poll
+            )
+        except Exception as e:
+            print(
+                f"  [snapshot] {service_date} write failed "
+                f"({type(e).__name__}: {e})",
+                flush=True,
+            )
+            ok = False
+            continue
+        key = f"{SNAPSHOT_PREFIX}{service_date}.parquet"
+        if s3.upload(key, path):
+            path.unlink()
+            print(
+                f"  [snapshot] {key} uploaded (as_of_poll={max_poll})",
+                flush=True,
+            )
+        else:
+            ok = False
+            print(f"  [snapshot] {key} upload failed — keeping local", flush=True)
+
+    for service_date, max_poll in stats:
+        if not max_poll or service_date in needed_dates:
+            continue
+        key = f"{SNAPSHOT_PREFIX}{service_date}.parquet"
+        try:
+            s3.delete_object(key)
+        except Exception as e:
+            print(
+                f"  [snapshot] {key} delete failed "
+                f"({type(e).__name__}: {e})",
+                flush=True,
+            )
+        else:
+            (snapshot_dir / f"{service_date}.parquet").unlink(missing_ok=True)
+            print(f"  [snapshot] {key} removed (final archive)", flush=True)
+
+    if snapshot_dir.is_dir():
+        for path in snapshot_dir.glob("*.parquet"):
+            if path.stem not in needed_dates:
+                path.unlink(missing_ok=True)
+    return ok
+
+
 def _first_aged_out_not_quiet(stats, current_service_date, quiet_since):
     """Return an aged-out date that is still updating, or None if all are safe."""
     window_low = date.fromisoformat(current_service_date) - timedelta(days=6)
@@ -142,12 +263,18 @@ def main():
         print(f"  service date: {current_service_date}", flush=True)
 
         t = time.perf_counter()
-        if not _archive_elapsed_dates(
+        archive_ok = _archive_elapsed_dates(
             db, current_service_date, stats=stats, quiet_since=quiet_since
-        ):
+        )
+        _log_time("archive", time.perf_counter() - t)
+
+        t = time.perf_counter()
+        _backup_snapshots(db, current_service_date, stats=stats)
+        _log_time("snapshot backup", time.perf_counter() - t)
+
+        if not archive_ok:
             print("  [archive] failed — skipping prune", flush=True)
             return
-        _log_time("archive", time.perf_counter() - t)
 
         blocked = _first_aged_out_not_quiet(
             stats, current_service_date, quiet_since

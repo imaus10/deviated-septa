@@ -54,6 +54,7 @@ state/                 # runtime + rollups
   all-baseline.json    # all-time folded totals
   daily/<sd>.json      # per-service-date chronicle
   archive/             # local parquet scratch (deleted after upload)
+  snapshot/            # current/unarchived snapshot scratch (deleted after upload)
 ```
 
 ---
@@ -61,7 +62,7 @@ state/                 # runtime + rollups
 ## 4. Restore local state from the S3 ledger
 
 If you're bootstrapping from scratch or recovering (DR), rebuild local state from the
-`archive/observations/*.parquet` ledger in S3:
+`archive/observations/*.parquet` ledger plus any `state/snapshot/*.parquet` snapshots in S3:
 
 ```bash
 cd ingestion && uv run python -m scripts.restore_state --dry-run   # preview
@@ -71,8 +72,8 @@ cd ingestion && uv run python -m scripts.restore_state             # apply
 `restore_state.py` (apply by default) restores the 7-date store window + baseline, regenerates
 `state/daily/` + `current.json`, and uploads the results. Add `--date YYYY-MM-DD` to rebuild a
 single service date. To repair a single missing daily chronicle entry, use
-`scripts/backfill_daily.py`. The current unarchived service date is not guaranteed recoverable
-from S3; live-state backup/current-day recovery is deferred (see `CLOUD_POLLER_PLAN.md`).
+`scripts/backfill_daily.py`. Current/unarchived dates can also be recovered from the hourly
+`state/snapshot/<sd>.parquet` snapshots when no final archive exists.
 
 ---
 

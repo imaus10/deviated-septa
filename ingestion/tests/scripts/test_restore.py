@@ -235,7 +235,7 @@ class TestDailyChroniclePreference:
         restore_state.restore(argparse_namespace())
 
         out = capsys.readouterr().out
-        assert "WARNING daily totals (5) exceed raw archive rows (3)" in out
+        assert "WARNING daily totals (5) exceed raw rows (3)" in out
 
     def test_surviving_archive_gets_no_warning(self, fake, tmp_path, capsys):
         # daily total == parquet rows -> nothing to flag
@@ -329,7 +329,7 @@ class TestMissingArchiveRecovery:
     def test_date_with_only_an_s3_daily_is_listed(self, fake, tmp_path):
         _seed_daily(fake, tmp_path, self.LOCAL_ONLY, 7)
 
-        dates, archive_dates = self._restorable(fake)
+        dates, archive_dates, snapshot_dates = self._restorable(fake)
 
         assert date.fromisoformat(self.LOCAL_ONLY) in dates
         assert date.fromisoformat(self.LOCAL_ONLY) not in archive_dates
@@ -337,7 +337,7 @@ class TestMissingArchiveRecovery:
     def test_date_with_only_a_local_daily_is_listed(self, fake, tmp_path):
         self._seed_local_daily(tmp_path, self.LOCAL_ONLY, 7)
 
-        dates, archive_dates = self._restorable(fake)
+        dates, archive_dates, snapshot_dates = self._restorable(fake)
 
         assert date.fromisoformat(self.LOCAL_ONLY) in dates
         assert date.fromisoformat(self.LOCAL_ONLY) not in archive_dates
@@ -387,7 +387,7 @@ class TestMissingArchiveRecovery:
         # fold 08-26..08-29 when they age out
         assert baseline["max_service_date"] == FOLDED[-1].isoformat()
         assert date.fromisoformat(gone) > date.fromisoformat(baseline["max_service_date"])
-        assert f"{gone}: WARNING no raw archive on S3" in capsys.readouterr().out
+        assert f"{gone}: WARNING no raw archive or snapshot on S3" in capsys.readouterr().out
 
         db = ObservationsDB(tmp_path / "state" / "observations.db")
         assert gone not in [service_date for service_date, _ in db.service_date_stats()]
@@ -445,6 +445,72 @@ class TestMissingArchiveRecovery:
         staged = list((tmp_path / "state").glob("daily.stage-*"))
         assert len(staged) == 1
         assert (staged[0] / f"{self.LOCAL_ONLY}.json").exists()
+
+
+class TestSnapshotFallback:
+    def _seed_snapshot(self, fake, service_date):
+        archive_key = f"archive/observations/{service_date}.parquet"
+        snapshot_key = f"state/snapshot/{service_date}.parquet"
+        fake.objects[snapshot_key] = fake.objects[archive_key]
+
+    def test_current_date_restores_from_snapshot_when_archive_missing(
+        self, fake, tmp_path, capsys
+    ):
+        self._seed_snapshot(fake, CURRENT_SERVICE_DATE)
+        del fake.objects[f"archive/observations/{CURRENT_SERVICE_DATE}.parquet"]
+
+        restore_state.restore(argparse_namespace())
+
+        db = ObservationsDB(tmp_path / "state" / "observations.db")
+        assert CURRENT_SERVICE_DATE in [d for d, _ in db.service_date_stats()]
+        db.close()
+        current = json.loads((tmp_path / "state" / "current.json").read_text())
+        assert current["periods"]["day"]["routes"]["bus42"]["total_observations"] == 3
+        assert "stored 3 rows from snapshot" in capsys.readouterr().out
+
+    def test_archive_wins_over_snapshot_for_same_date(self, fake, tmp_path, capsys):
+        self._seed_snapshot(fake, CURRENT_SERVICE_DATE)
+
+        restore_state.restore(argparse_namespace())
+
+        out = capsys.readouterr().out
+        assert "stored 3 rows from archive" in out
+        assert "stored 3 rows from snapshot" not in out
+
+    def test_folded_date_uses_snapshot_when_archive_and_daily_are_gone(
+        self, fake, tmp_path, capsys
+    ):
+        service_date = FOLDED[0].isoformat()
+        self._seed_snapshot(fake, service_date)
+        del fake.objects[f"archive/observations/{service_date}.parquet"]
+
+        restore_state.restore(argparse_namespace())
+
+        baseline = restore_state.load_baseline(tmp_path / "state")
+        assert baseline["routes"]["bus42"]["total_observations"] == 2 * 3
+        assert "folded 3 rows from snapshot (no daily chronicle)" in capsys.readouterr().out
+
+    def test_daily_wins_over_snapshot_for_folded_date(self, fake, tmp_path, capsys):
+        service_date = FOLDED[1].isoformat()
+        _seed_daily(fake, tmp_path, service_date, 5)
+        self._seed_snapshot(fake, service_date)
+        del fake.objects[f"archive/observations/{service_date}.parquet"]
+
+        restore_state.restore(argparse_namespace())
+
+        baseline = restore_state.load_baseline(tmp_path / "state")
+        assert baseline["routes"]["bus42"]["total_observations"] == 8
+        assert "folded totals from daily chronicle" in capsys.readouterr().out
+
+    def test_restorable_dates_includes_snapshot_only_date(self, fake):
+        service_date = date(2026, 8, 20)
+        fake.objects[f"state/snapshot/{service_date.isoformat()}.parquet"] = "x"
+
+        dates, archive_dates, snapshot_dates = restore_state._restorable_dates(None)
+
+        assert service_date in dates
+        assert service_date in snapshot_dates
+        assert service_date not in archive_dates
 
 
 class _NS:
