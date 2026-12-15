@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cmd="${SSH_ORIGINAL_COMMAND:-}"
+
+case "$cmd" in
+  configure-env)
+    exec sudo -n /usr/local/sbin/septa-configure-env
+    ;;
+  activate)
+    exec sudo -n /usr/local/sbin/septa-activate
+    ;;
+esac
+
+if [[ "$cmd" =~ ^deploy[[:space:]]+([0-9a-f]{40})$ ]]; then
+  exec sudo -n /usr/local/sbin/septa-deploy "${BASH_REMATCH[1]}"
+fi
+
+echo "error: only 'deploy <40-hex-sha>', 'configure-env', and 'activate' are allowed" >&2
+exit 1

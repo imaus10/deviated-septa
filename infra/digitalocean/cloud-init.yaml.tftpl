@@ -1,0 +1,52 @@
+#cloud-config
+write_files:
+  - path: /opt/septa/bootstrap/bootstrap.sh
+    permissions: '0755'
+    encoding: b64
+    content: ${bootstrap_sh_b64}
+  - path: /opt/septa/bootstrap/bin/septa-deploy
+    permissions: '0755'
+    encoding: b64
+    content: ${septa_deploy_b64}
+  - path: /opt/septa/bootstrap/bin/septa-deploy-wrapper
+    permissions: '0755'
+    encoding: b64
+    content: ${septa_deploy_wrapper_b64}
+  - path: /opt/septa/bootstrap/bin/septa-configure-env
+    permissions: '0755'
+    encoding: b64
+    content: ${septa_configure_env_b64}
+  - path: /opt/septa/bootstrap/bin/septa-activate
+    permissions: '0755'
+    encoding: b64
+    content: ${septa_activate_b64}
+  - path: /opt/septa/bootstrap/sudoers/septa-deploy
+    permissions: '0440'
+    encoding: b64
+    content: ${sudoers_b64}
+  - path: /opt/septa/bootstrap/ssh/99-septa-hardening.conf
+    permissions: '0644'
+    encoding: b64
+    content: ${ssh_hardening_b64}
+  - path: /opt/septa/bootstrap/systemd/septa-poller.service
+    permissions: '0644'
+    encoding: b64
+    content: ${poller_service_b64}
+  - path: /opt/septa/bootstrap/systemd/septa-poller.timer
+    permissions: '0644'
+    encoding: b64
+    content: ${poller_timer_b64}
+  - path: /opt/septa/bootstrap/systemd/septa-archiver.service
+    permissions: '0644'
+    encoding: b64
+    content: ${archiver_service_b64}
+  - path: /opt/septa/bootstrap/systemd/septa-archiver.timer
+    permissions: '0644'
+    encoding: b64
+    content: ${archiver_timer_b64}
+  - path: /opt/septa/bootstrap/deploy.pub
+    permissions: '0644'
+    encoding: b64
+    content: ${deploy_public_key_b64}
+runcmd:
+  - [bash, /opt/septa/bootstrap/bootstrap.sh, --prepare-host, --deploy-public-key, /opt/septa/bootstrap/deploy.pub]

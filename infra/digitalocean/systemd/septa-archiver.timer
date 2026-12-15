@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Deviated SEPTA archiver hourly
+
+[Timer]
+OnCalendar=*-*-* *:30:00
+AccuracySec=5m
+Persistent=true
+Unit=septa-archiver.service
+
+[Install]
+WantedBy=timers.target

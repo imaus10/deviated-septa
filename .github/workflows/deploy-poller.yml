@@ -1,0 +1,133 @@
+name: Deploy poller
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "ingestion/**"
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Commit SHA to deploy (defaults to the checked-out ref)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-poller-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+    env:
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
+      S3_REGION: ${{ vars.S3_REGION || 'us-east-1' }}
+      DO_DEPLOY_HOST: ${{ secrets.DO_DEPLOY_HOST }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+          python-version: "3.12"
+
+      - name: Run tests
+        working-directory: ingestion
+        run: |
+          set -euo pipefail
+          uv sync --frozen --extra dev
+          uv run pytest -v
+
+      - name: Resolve release SHA
+        id: release
+        run: |
+          set -euo pipefail
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Build release
+        env:
+          RELEASE_SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/release
+          git archive --format=tar.gz --output="/tmp/release/${RELEASE_SHA}.tar.gz" HEAD ingestion
+          (
+            cd /tmp/release
+            sha256sum "${RELEASE_SHA}.tar.gz" > "${RELEASE_SHA}.sha256"
+          )
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.S3_REGION }}
+          role-session-name: septa-poller-${{ github.run_id }}
+
+      - name: Upload release
+        env:
+          RELEASE_SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          set -euo pipefail
+          : "${S3_BUCKET:?S3_BUCKET variable is required}"
+          aws s3 cp "/tmp/release/${RELEASE_SHA}.tar.gz" \
+            "s3://${S3_BUCKET}/releases/${RELEASE_SHA}.tar.gz" --only-show-errors
+          aws s3 cp "/tmp/release/${RELEASE_SHA}.sha256" \
+            "s3://${S3_BUCKET}/releases/${RELEASE_SHA}.sha256" --only-show-errors
+
+      - name: Configure SSH
+        env:
+          DO_DEPLOY_SSH_PRIVATE_KEY: ${{ secrets.DO_DEPLOY_SSH_PRIVATE_KEY }}
+          DO_DEPLOY_KNOWN_HOSTS: ${{ secrets.DO_DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          install -d -m 0700 "$HOME/.ssh"
+          printf '%s\n' "$DO_DEPLOY_SSH_PRIVATE_KEY" > "$HOME/.ssh/id_ed25519"
+          chmod 0600 "$HOME/.ssh/id_ed25519"
+          printf '%s\n' "$DO_DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 0600 "$HOME/.ssh/known_hosts"
+
+      - name: Configure host env
+        env:
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          : "${DO_DEPLOY_HOST:?DO_DEPLOY_HOST secret is required}"
+          : "${S3_BUCKET:?S3_BUCKET variable is required}"
+          : "${S3_ACCESS_KEY_ID:?S3_ACCESS_KEY_ID secret is required}"
+          : "${S3_SECRET_ACCESS_KEY:?S3_SECRET_ACCESS_KEY secret is required}"
+          {
+            printf 'S3_BUCKET=%s\n' "$S3_BUCKET"
+            printf 'S3_REGION=%s\n' "$S3_REGION"
+            printf 'S3_ACCESS_KEY_ID=%s\n' "$S3_ACCESS_KEY_ID"
+            printf 'S3_SECRET_ACCESS_KEY=%s\n' "$S3_SECRET_ACCESS_KEY"
+          } | ssh \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+            -i "$HOME/.ssh/id_ed25519" \
+            "deploy@${DO_DEPLOY_HOST}" configure-env
+
+      - name: Deploy release
+        env:
+          RELEASE_SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          set -euo pipefail
+          : "${DO_DEPLOY_HOST:?DO_DEPLOY_HOST secret is required}"
+          ssh \
+            -o BatchMode=yes \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts" \
+            -i "$HOME/.ssh/id_ed25519" \
+            "deploy@${DO_DEPLOY_HOST}" "deploy ${RELEASE_SHA}"

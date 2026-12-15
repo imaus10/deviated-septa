@@ -1,0 +1,17 @@
+[Unit]
+Description=Deviated SEPTA poller
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/septa/current/ingestion
+EnvironmentFile=/etc/septa/septa.env
+Environment=SEPTA_DATA_DIR=/var/lib/septa/data
+Environment=SEPTA_STATE_DIR=/var/lib/septa/state
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/time -a -v -o /var/log/septa/poller.time /opt/septa/current/ingestion/.venv/bin/python -m poller
+MemoryMax=512M
+MemorySwapMax=0
+TimeoutStartSec=420

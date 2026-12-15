@@ -11,6 +11,11 @@ output "bucket_name" {
   value = aws_s3_bucket.this.id
 }
 
+output "github_deploy_role_arn" {
+  description = "IAM role ARN for GitHub Actions release uploads"
+  value       = try(aws_iam_role.github_deploy[0].arn, "")
+}
+
 output "septa_poller_user" {
   value = aws_iam_user.septa_poller.name
 }

@@ -4,13 +4,13 @@
 
 On-time performance dashboard for SEPTA bus+trolley routes. Polls SEPTA's GTFS-RT API every minute,
 computes delay per stop, aggregates by route, serves a Vue 3 dashboard. **No database service** —
-all compute is local to the Pi; S3 stores the static JSON the frontend reads plus the eternal
-parquet ledger.
+all compute is local to the poller host; S3 stores the static JSON the frontend reads plus the
+eternal parquet ledger.
 
 ## Architecture
 
 ```
-SEPTA GTFS-RT ──→ Pi (cron every 1m)
+SEPTA GTFS-RT ──→ poller host (systemd poll timer every 1m)
 SEPTA GTFS static ──→   │
                         ├── StaticDB (SQLite: stop_times + trips, streamed — never in RAM)
                         ├── in-memory dicts (routes, stops, calendar — tiny)
@@ -21,13 +21,17 @@ SEPTA GTFS static ──→   │
                               state/all-baseline.json, state/daily/<sd>.json
                               archive/routes.parquet, archive/stops.parquet
                               archive/observations/<sd>.parquet             (eternal ledger)
+                              releases/<sha>.tar.gz, releases/<sha>.sha256  (deploys)
                               │
                               ▼
-                        S3 bucket (public/ world-readable; state/ + archive/ 403)
+                        S3 bucket (public/ world-readable; state/ + archive/ + releases/ private)
                               │
                               ▼
                         GitHub Pages frontend (fetches public/* JSON)
 ```
+
+Production is moving to a DigitalOcean droplet; until cutover, the Raspberry Pi remains live and
+then becomes legacy/rollback.
 
 ## On-time window
 
@@ -47,15 +51,16 @@ s3://deviated-septa-{dev|prod}/
   public/geometries.json   # active-route polylines
   state/                   # private rollups: all-baseline.json, daily/<sd>.json
   archive/                 # private ledger: routes/stops registries + observations/<sd>.parquet
+  releases/                # private CI deploy tarballs + checksums
 ```
 
 Serving: `public/*` is world-readable (via a bucket policy when `use_cloudfront=false`, or
-through CloudFront OAC when `use_cloudfront=true`); `state/` + `archive/` are private. See
-`infra/`.
+through CloudFront OAC when `use_cloudfront=true`); `state/`, `archive/`, and `releases/` are
+private. See `infra/aws/`.
 
 ## Data pipeline
 
-### Poll cycle (every 1 minute via cron) — `poller/main.py`
+### Poll cycle (every 1 minute via systemd timer) — `poller/main.py`
 
 1. **Static** — `gtfs_static.check_and_update(data_dir, static.db)`: HEAD the SEPTA feed's
    `Last-Modified`; if changed (or first run), download the zip, `import_to_sqlite` (streams
@@ -75,7 +80,7 @@ through CloudFront OAC when `use_cloudfront=true`); `state/` + `archive/` are pr
    data-driven: `current_service_date` = newest service date in the feed, never wall-clock).
 6. **Uploads** are best-effort (warn, never crash). `s3.upload` retries once.
 
-### Archive pass (hourly) — `archiver/main.py`
+### Archive pass (hourly via systemd timer) — `archiver/main.py`
 
 1. **Archive elapsed dates** — any quiet store date strictly before `current_sd` that isn't
    already on S3 is written to `archive/observations/<sd>.parquet` and uploaded, then the local
@@ -135,32 +140,59 @@ Frontend reads root `.env` via Vite's `envDir: '..'`. `VITE_PUBLIC_URL` is the S
 
 ## Deployment
 
-### Raspberry Pi (primary poller)
+### DigitalOcean poller host (primary after cutover)
+
+- OpenTofu in `infra/digitalocean/` provisions the droplet, firewall, cloud-init host prep, and
+  the public CI deploy key.
+- Droplet: `septa-poller-{dev|prod}`, Ubuntu 24.04 x86_64, `nyc3`, `s-1vcpu-1gb`; enable weekly
+  backups at apply time.
+- Releases: `/opt/septa/releases/<sha>`; `/opt/septa/current` is the active symlink. A deploy
+  takes effect on the next timer tick.
+- State/data: `/var/lib/septa/state` and `/var/lib/septa/data`; env: `/etc/septa/septa.env`
+  (`0600`).
+- Timers: `septa-poller.timer` every minute; `septa-archiver.timer` hourly at `:30`. `deploy`
+  does not enable timers; `activate` does after cutover verification.
+- Logs: `journalctl -u septa-poller -u septa-archiver`; timing in `/var/log/septa/*.time`.
+- Root SSH from the operator laptop stays key-only; CI uses the restricted `deploy` user.
+- Cutover: `infra/digitalocean/cutover.py` stops the Pi, snapshots/transfers state, smoke-tests
+  the droplet, and activates timers.
+
+### Raspberry Pi (legacy / cutover rollback)
 
 - User: `austinblanton`, host: `plant1.local` (Tailscale `pi@100.71.198.128`)
 - Repo: `/home/austinblanton/Desktop/deviated-septa`
-- Cron: `* * * * * timeout 420 flock -n /tmp/poller.lock sh -c 'cd /home/austinblanton/Desktop/deviated-septa/ingestion && uv run python -m poller.main' >> /tmp/poller.log 2>&1`
-- Logs: `/tmp/poller.log`. `timeout 420` catches hangs; `flock -n` prevents overlap.
+- Cutover stops and disables cron; keep the Pi state intact only for immediate rollback, not as
+  a long-term backup.
+- Old cron: `* * * * * timeout 420 flock -n /tmp/poller.lock sh -c 'cd /home/austinblanton/Desktop/deviated-septa/ingestion && uv run python -m poller.main' >> /tmp/poller.log 2>&1`
 - WiFi recovery: `nmcli connection modify "Verizon_CK4G7P" connection.autoconnect-retries -1` +
   `ingestion/scripts/wifi-watchdog.sh` from cron (pings, reconnects after 3 failures, reboots
   after 6). Log: `/var/log/wifi-watchdog.log`.
 
-### Infra (OpenTofu, `infra/`)
+### AWS infra (OpenTofu, `infra/aws/`)
 
 - Buckets `deviated-septa-{dev|prod}`, poller IAM user (bucket-scoped), monthly budget, optional
-  CloudFront.
+  CloudFront, GitHub OIDC deploy role scoped to `releases/*`, and `releases/` lifecycle.
 - `variable "use_cloudfront"` (default false): direct-S3 serving (public bucket policy + CORS,
   `public_access_block` relaxed) vs CloudFront OAC (fully private bucket + OAC-only policy).
   Dev/prod are separate local states: `terraform.tfstate` (dev, default) and
-  `terraform-prod.tfstate` (`-state=terraform-prod.tfstate -var environment=prod`).
+  `terraform-prod.tfstate` (`-state=terraform-prod.tfstate -var environment=prod`). Run from
+  `infra/aws/`.
+
+### DigitalOcean infra (OpenTofu, `infra/digitalocean/`)
+
+- Droplet, firewall, cloud-init host prep, and SSH keys for the production poller/archiver.
+- Separate provider and local state from AWS; run from `infra/digitalocean/`.
 
 ### CI/CD
 
-- `.github/workflows/deploy.yml`: builds the frontend with the `VITE_PUBLIC_URL` secret and
+- `.github/workflows/deploy-poller.yml`: runs tests, builds a release tarball/checksum, uploads
+  to S3 via GitHub OIDC, injects the host env, and SSHes to `deploy <sha>`. It does not activate
+  timers.
+- `.github/workflows/deploy-frontend.yml`: builds the frontend with the `VITE_PUBLIC_URL` secret and
   publishes to GitHub Pages. Triggers only on `frontend/**` pushes + manual `workflow_dispatch`.
-- `.github/workflows/poll.yml.disabled` is disabled; the Pi is the primary poller.
+- `.github/workflows/poll.yml.disabled` is disabled; host systemd timers are the poller.
 
-## Environment variables (root `.env`)
+## Environment variables (local root `.env`; host `/etc/septa/septa.env`)
 
 | Variable | Used by | Purpose |
 |----------|---------|---------|
@@ -170,5 +202,7 @@ Frontend reads root `.env` via Vite's `envDir: '..'`. `VITE_PUBLIC_URL` is the S
 | `SEPTA_STATE_DIR` | Poller/archiver/scripts | Override local state directory (default `ingestion/state`) |
 | `VITE_PUBLIC_URL` | Frontend | S3 `public/` URL (CloudFront domain or bucket endpoint) |
 
-Prod S3 creds live in `.env.prod` (gitignored); the poller/restore scripts load it via
-`--env-file` or pre-exported vars. `.env` and `.env.prod` are gitignored.
+On the droplet, CI writes `/etc/septa/septa.env` (`0600`) via `configure-env`; the systemd
+services set `SEPTA_DATA_DIR=/var/lib/septa/data` and `SEPTA_STATE_DIR=/var/lib/septa/state`.
+Local prod creds live in `.env.prod` (gitignored); local scripts load it via `--env-file` or
+pre-exported vars. `.env` and `.env.prod` are gitignored.

@@ -61,12 +61,28 @@ resource "aws_s3_bucket_lifecycle_configuration" "this" {
       noncurrent_days = 1
     }
   }
+
+  rule {
+    id     = "expire-releases"
+    status = "Enabled"
+    filter {
+      prefix = "releases/"
+    }
+
+    expiration {
+      days = 90
+    }
+
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 1
+    }
+  }
 }
 
 resource "aws_s3_bucket_public_access_block" "this" {
-  bucket                  = aws_s3_bucket.this.id
-  block_public_acls       = true
-  ignore_public_acls      = true
+  bucket             = aws_s3_bucket.this.id
+  block_public_acls  = true
+  ignore_public_acls = true
   # Relaxed only in direct-S3 mode (use_cloudfront=false) so the public/*
   # bucket policy below is allowed; fully blocked once CloudFront serves it.
   block_public_policy     = var.use_cloudfront
@@ -191,14 +207,14 @@ resource "aws_iam_user" "septa_poller" {
 }
 
 resource "aws_iam_user_policy" "septa_poller" {
-  name   = "deviated-septa-${var.environment}-bucket"
-  user   = aws_iam_user.septa_poller.name
+  name = "deviated-septa-${var.environment}-bucket"
+  user = aws_iam_user.septa_poller.name
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
-        Effect   = "Allow"
-        Action   = ["s3:PutObject", "s3:GetObject", "s3:ListBucket"]
+        Effect = "Allow"
+        Action = ["s3:PutObject", "s3:GetObject", "s3:ListBucket"]
         Resource = [
           aws_s3_bucket.this.arn,
           "${aws_s3_bucket.this.arn}/*",

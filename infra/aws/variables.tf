@@ -20,6 +20,17 @@ variable "region" {
   default     = "us-east-1"
 }
 
+variable "github_repository" {
+  description = "GitHub repository allowed to deploy releases (owner/name)"
+  type        = string
+  default     = "imaus10/deviated-septa"
+
+  validation {
+    condition     = can(regex("^[^/]+/[^/]+$", var.github_repository))
+    error_message = "github_repository must be in owner/name form."
+  }
+}
+
 variable "alert_email" {
   description = "Email address for AWS billing budget alerts"
   type        = string

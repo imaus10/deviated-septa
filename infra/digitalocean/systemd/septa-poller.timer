@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Deviated SEPTA poller every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+Unit=septa-poller.service
+
+[Install]
+WantedBy=timers.target

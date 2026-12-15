@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 022
+
+die() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+log() {
+  echo "septa-activate: $*"
+}
+
+[[ $EUID -eq 0 ]] || die "must run as root"
+[[ $# -eq 0 ]] || die "usage: septa-activate"
+
+ENV_FILE=/etc/septa/septa.env
+CURRENT_LINK=/opt/septa/current
+PYTHON_BIN="$CURRENT_LINK/ingestion/.venv/bin/python"
+
+[[ -r "$ENV_FILE" ]] || die "missing $ENV_FILE; run configure-env first"
+grep -q '^S3_BUCKET=.' "$ENV_FILE" || die "$ENV_FILE does not define S3_BUCKET"
+[[ -x "$PYTHON_BIN" ]] || die "active release missing python: $PYTHON_BIN"
+
+systemctl daemon-reload
+systemctl enable --now septa-poller.timer septa-archiver.timer
+log "enabled poller and archiver timers"
+systemctl list-timers --no-pager --all 'septa-*'

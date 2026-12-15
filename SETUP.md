@@ -5,7 +5,7 @@
 - Python 3.12
 - [uv](https://docs.astral.sh/uv/) (`curl -LsSf https://astral.sh/uv/install.sh | sh`)
 - Node.js 18+ (for frontend only)
-- AWS: an S3 bucket + poller IAM creds (see `infra/`; dev or prod via OpenTofu)
+- AWS: an S3 bucket + poller IAM creds (see `infra/aws/`; dev or prod via OpenTofu)
 
 ---
 
@@ -71,38 +71,29 @@ cd ingestion && uv run python -m scripts.restore_state             # apply
 `restore_state.py` (apply by default) restores the 7-date store window + baseline, regenerates
 `state/daily/` + `current.json`, and uploads the results. Add `--date YYYY-MM-DD` to rebuild a
 single service date. To repair a single missing daily chronicle entry, use
-`scripts/backfill_daily.py`.
+`scripts/backfill_daily.py`. The current unarchived service date is not guaranteed recoverable
+from S3; live-state backup/current-day recovery is deferred (see `CLOUD_POLLER_PLAN.md`).
 
 ---
 
-## 5. Raspberry Pi (primary poller)
+## 5. Production poller (DigitalOcean)
 
-The poller runs every minute from a Pi.
+After cutover, production runs on a DigitalOcean droplet; AWS S3 remains the data/release store.
 
-### Initial setup
+- Provision with OpenTofu in `infra/digitalocean/`. Cloud-init installs host packages, the
+  restricted `deploy` user/key, deploy scripts, systemd units, and `/var/lib/septa` directories.
+- CI (`.github/workflows/deploy-poller.yml`) builds a release, uploads it to S3, writes
+  `/etc/septa/septa.env` (`0600`) via `configure-env`, and runs `deploy <sha>`.
+- Host paths: releases in `/opt/septa/releases/<sha>`, active symlink `/opt/septa/current`,
+  state/data in `/var/lib/septa/{state,data}`.
+- Timers: poller every minute, archiver hourly at `:30`. `deploy` does not enable timers;
+  `activate` does after cutover verification.
+- Logs/timing: `journalctl -u septa-poller -u septa-archiver`; `/var/log/septa/*.time`.
+- Cutover: `infra/digitalocean/cutover.py` stops the Pi, snapshots/transfers state, smoke-tests
+  the droplet, and activates timers. Never run `restore_state` after copying Pi state.
 
-```bash
-git clone <repo-url> deviated-septa
-cd deviated-septa
-# write .env with the S3_* vars
-cd ingestion && uv sync --extra dev
-```
-
-### Cron (every minute)
-
-```
-* * * * * timeout 420 flock -n /tmp/poller.lock sh -c 'cd /home/austinblanton/Desktop/deviated-septa/ingestion && /path/to/uv run python -m poller.main' >> /tmp/poller.log 2>&1
-```
-
-Notes:
-- `timeout 420` kills a hung cycle; `flock -n` skips if the previous run is still going.
-- Adjust paths to your Pi home; use the absolute `uv` path (`which uv`).
-
-### WiFi resilience (recommended)
-
-1. `sudo nmcli connection modify "Verizon_CK4G7P" connection.autoconnect-retries -1`
-2. `ingestion/scripts/wifi-watchdog.sh` from cron every minute (reconnects after 3 failures,
-   reboots after 6): `* * * * * flock -n /tmp/wifi-watchdog.lock sudo -n /home/austinblanton/Desktop/deviated-septa/ingestion/scripts/wifi-watchdog.sh`
+The Raspberry Pi is legacy/cutover rollback only. Cutover stops and disables its cron; keep the
+Pi state intact for immediate rollback, not as a long-term backup.
 
 ---
 
@@ -117,6 +108,6 @@ npm run build    # production build → dist/
 Set `VITE_PUBLIC_URL` in root `.env` to a reachable data source (e.g. the dev bucket's
 `https://deviated-septa-dev.s3.amazonaws.com/public`) to develop against real data.
 
-Deploy: push to `main` touching `frontend/**` → `.github/workflows/deploy.yml` builds with the
+Deploy: push to `main` touching `frontend/**` → `.github/workflows/deploy-frontend.yml` builds with the
 `VITE_PUBLIC_URL` GitHub secret and publishes to GitHub Pages. Set the secret to the S3 `public/`
 URL (CloudFront domain when `use_cloudfront=true`, otherwise the bucket endpoint).

@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+die() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+log() {
+  echo "septa-configure-env: $*"
+}
+
+[[ $EUID -eq 0 ]] || die "must run as root"
+[[ $# -eq 0 ]] || die "usage: septa-configure-env (reads env from stdin)"
+
+ENV_DIR=/etc/septa
+ENV_FILE="$ENV_DIR/septa.env"
+MAX_BYTES=16384
+
+install -d -m 0755 "$ENV_DIR"
+
+input="$(mktemp "$ENV_DIR/.septa.env.XXXXXX")"
+out="$(mktemp "$ENV_DIR/.septa.env.XXXXXX")"
+cleanup() {
+  rm -f -- "$input" "$out"
+}
+trap cleanup EXIT
+
+head -c $((MAX_BYTES + 1)) > "$input"
+[[ "$(wc -c < "$input")" -le "$MAX_BYTES" ]] || die "env input exceeds $MAX_BYTES bytes"
+
+declare -A seen=()
+while IFS= read -r line || [[ -n "$line" ]]; do
+  [[ -z "$line" || "$line" == \#* ]] && continue
+  [[ "$line" == *=* ]] || die "invalid env line (expected KEY=VALUE)"
+
+  key="${line%%=*}"
+  value="${line#*=}"
+
+  [[ "$key" =~ ^[A-Z][A-Z0-9_]*$ ]] || die "invalid env key: $key"
+  case "$key" in
+    S3_BUCKET|S3_ACCESS_KEY_ID|S3_SECRET_ACCESS_KEY|S3_REGION) ;;
+    *) die "unsupported env key: $key" ;;
+  esac
+
+  [[ -z "${seen[$key]:-}" ]] || die "duplicate env key: $key"
+  [[ -n "$value" ]] || die "empty value for $key"
+  [[ ! "$value" =~ [[:cntrl:]] ]] || die "control character in $key"
+
+  case "$key" in
+    S3_BUCKET)
+      [[ "$value" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || die "invalid S3_BUCKET"
+      ;;
+    S3_ACCESS_KEY_ID)
+      [[ "$value" =~ ^[A-Za-z0-9]{2,128}$ ]] || die "invalid S3_ACCESS_KEY_ID"
+      ;;
+    S3_SECRET_ACCESS_KEY)
+      [[ "$value" =~ ^[A-Za-z0-9/+=]{2,256}$ ]] || die "invalid S3_SECRET_ACCESS_KEY"
+      ;;
+    S3_REGION)
+      [[ "$value" =~ ^[a-z0-9-]{2,32}$ ]] || die "invalid S3_REGION"
+      ;;
+  esac
+
+  seen[$key]=1
+  printf '%s=%s\n' "$key" "$value" >> "$out"
+done < "$input"
+
+[[ -n "${seen[S3_BUCKET]:-}" ]] || die "S3_BUCKET is required"
+[[ -n "${seen[S3_ACCESS_KEY_ID]:-}" ]] || die "S3_ACCESS_KEY_ID is required"
+[[ -n "${seen[S3_SECRET_ACCESS_KEY]:-}" ]] || die "S3_SECRET_ACCESS_KEY is required"
+
+chown root:root "$out"
+chmod 0600 "$out"
+mv -f -- "$out" "$ENV_FILE"
+log "wrote $ENV_FILE"

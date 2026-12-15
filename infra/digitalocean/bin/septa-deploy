@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 022
+
+die() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+log() {
+  echo "septa-deploy: $*"
+}
+
+[[ $EUID -eq 0 ]] || die "must run as root"
+[[ $# -eq 1 ]] || die "usage: septa-deploy <40-hex-sha>"
+
+SHA="$1"
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || die "invalid SHA: $SHA"
+
+RELEASES_DIR=/opt/septa/releases
+RELEASE_DIR="$RELEASES_DIR/$SHA"
+CURRENT_LINK=/opt/septa/current
+ENV_FILE=/etc/septa/septa.env
+UV_BIN=/root/.local/bin/uv
+
+[[ -r "$ENV_FILE" ]] || die "missing $ENV_FILE"
+set -a
+# shellcheck disable=SC1090
+. "$ENV_FILE"
+set +a
+
+: "${S3_BUCKET:?S3_BUCKET must be set in $ENV_FILE}"
+export AWS_ACCESS_KEY_ID="${AWS_ACCESS_KEY_ID:-${S3_ACCESS_KEY_ID:-}}"
+export AWS_SECRET_ACCESS_KEY="${AWS_SECRET_ACCESS_KEY:-${S3_SECRET_ACCESS_KEY:-}}"
+export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-${S3_REGION:-us-east-1}}"
+[[ -n "$AWS_ACCESS_KEY_ID" && -n "$AWS_SECRET_ACCESS_KEY" ]] || die "S3 credentials missing"
+
+command -v aws >/dev/null 2>&1 || die "aws CLI not found"
+if [[ ! -x "$UV_BIN" ]]; then
+  UV_BIN="$(command -v uv || true)"
+fi
+[[ -n "$UV_BIN" && -x "$UV_BIN" ]] || die "uv not found"
+
+exec 9>/run/septa-deploy.lock
+flock -n 9 || die "another deploy is running"
+
+if [[ -d "$RELEASE_DIR" ]]; then
+  if [[ "$(readlink -f "$CURRENT_LINK" 2>/dev/null || true)" == "$RELEASE_DIR" ]]; then
+    log "release $SHA is already active"
+    exit 0
+  fi
+  rm -rf -- "$RELEASE_DIR"
+fi
+
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf -- "$TMP_DIR"' EXIT
+
+log "downloading release $SHA"
+aws s3 cp "s3://$S3_BUCKET/releases/$SHA.tar.gz" "$TMP_DIR/release.tar.gz" --only-show-errors
+aws s3 cp "s3://$S3_BUCKET/releases/$SHA.sha256" "$TMP_DIR/release.sha256" --only-show-errors
+
+read -r expected _ < "$TMP_DIR/release.sha256"
+actual="$(sha256sum "$TMP_DIR/release.tar.gz" | awk '{print $1}')"
+[[ "$expected" == "$actual" ]] || die "checksum mismatch for $SHA"
+
+install -d -m 0755 "$RELEASE_DIR"
+tar -xf "$TMP_DIR/release.tar.gz" -C "$RELEASE_DIR"
+[[ -f "$RELEASE_DIR/ingestion/pyproject.toml" ]] || die "release missing ingestion/pyproject.toml"
+[[ -f "$RELEASE_DIR/ingestion/uv.lock" ]] || die "release missing ingestion/uv.lock"
+
+log "syncing dependencies"
+(cd "$RELEASE_DIR/ingestion" && "$UV_BIN" sync --frozen)
+[[ -x "$RELEASE_DIR/ingestion/.venv/bin/python" ]] || die "venv missing after uv sync"
+
+log "smoke-testing imports"
+(cd "$RELEASE_DIR/ingestion" && .venv/bin/python -c 'import poller, archiver, core')
+
+prev="$(readlink -f "$CURRENT_LINK" 2>/dev/null || true)"
+ln -sfn "$RELEASE_DIR" "$CURRENT_LINK.new"
+mv -Tf "$CURRENT_LINK.new" "$CURRENT_LINK"
+log "activated $RELEASE_DIR (previous: ${prev:-none})"
+
+current="$(readlink -f "$CURRENT_LINK" 2>/dev/null || true)"
+while read -r dir; do
+  [[ -z "$dir" || "$dir" == "$current" ]] && continue
+  rm -rf -- "$dir"
+done < <(ls -1dt "$RELEASES_DIR"/* 2>/dev/null | tail -n +6)

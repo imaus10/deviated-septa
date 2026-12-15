@@ -8,7 +8,7 @@ __pycache__/
 .env.dev
 ingestion/data/
 ingestion/state/
-infra/.terraform/
-infra/*.tfstate
-infra/*.tfstate.*
-infra/terraform.tfvars
+infra/**/.terraform/
+infra/**/*.tfstate
+infra/**/*.tfstate.*
+infra/**/terraform.tfvars
