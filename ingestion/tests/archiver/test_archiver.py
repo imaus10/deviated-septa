@@ -585,6 +585,83 @@ def test_snapshot_skips_and_deletes_final_archive(monkeypatch, tmp_path):
     assert deleted == ["state/snapshot/2026-09-09.parquet"]
 
 
+def test_snapshot_skips_elapsed_date_when_snapshot_exists_and_keeps_it(
+    monkeypatch, tmp_path
+):
+    db = _db_with_days(tmp_path, ["2026-09-09", "2026-09-10"])
+    stats = db.service_date_stats()
+    uploaded = []
+    deleted = []
+
+    _patch_s3(monkeypatch, tmp_path)
+
+    def meta(path, filesystem=None):
+        if path.endswith("archive/observations/2026-09-09.parquet"):
+            raise FileNotFoundError(path)
+        if path.endswith("state/snapshot/2026-09-09.parquet"):
+            return 1, 1
+        raise AssertionError(path)
+
+    monkeypatch.setattr(archiver.archive_io, "read_archive_meta", meta)
+    monkeypatch.setattr(
+        archiver.archive_io,
+        "write_observations",
+        _staged_writer(tmp_path, []),
+    )
+    monkeypatch.setattr(
+        archiver.s3, "upload", lambda key, path, **meta: uploaded.append(key) or True
+    )
+    monkeypatch.setattr(
+        archiver.s3, "delete_object", lambda key, **meta: deleted.append(key)
+    )
+
+    assert archiver._backup_snapshots(db, "2026-09-10", stats=stats) is True
+
+    assert uploaded == ["state/snapshot/2026-09-10.parquet"]
+    assert deleted == []
+
+
+def test_snapshot_skips_elapsed_date_with_existing_snapshot_despite_growth(
+    monkeypatch, tmp_path
+):
+    db = _db_with_days(
+        tmp_path,
+        ["2026-09-09", "2026-09-10"],
+    )
+    db.upsert([_row("2026-09-09", day=9, trip_id=f"X{i}") for i in range(1000)])
+    stats = db.service_date_stats()
+    max_poll = stats[0][1]
+    uploaded = []
+    deleted = []
+
+    _patch_s3(monkeypatch, tmp_path)
+
+    def meta(path, filesystem=None):
+        if path.endswith("archive/observations/2026-09-09.parquet"):
+            raise FileNotFoundError(path)
+        if path.endswith("state/snapshot/2026-09-09.parquet"):
+            return max_poll - 1, 1
+        raise AssertionError(path)
+
+    monkeypatch.setattr(archiver.archive_io, "read_archive_meta", meta)
+    monkeypatch.setattr(
+        archiver.archive_io,
+        "write_observations",
+        _staged_writer(tmp_path, []),
+    )
+    monkeypatch.setattr(
+        archiver.s3, "upload", lambda key, path, **meta: uploaded.append(key) or True
+    )
+    monkeypatch.setattr(
+        archiver.s3, "delete_object", lambda key, **meta: deleted.append(key)
+    )
+
+    assert archiver._backup_snapshots(db, "2026-09-10", stats=stats) is True
+
+    assert uploaded == ["state/snapshot/2026-09-10.parquet"]
+    assert deleted == []
+
+
 def test_snapshot_delete_failure_warns_but_does_not_fail(
     monkeypatch, tmp_path, capsys
 ):

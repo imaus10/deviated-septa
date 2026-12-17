@@ -114,14 +114,42 @@ def _archive_elapsed_dates(
     return True
 
 
-def _snapshot_dates(db, current_service_date, stats, filesystem=None):
-    """Dates that need an hourly snapshot, as (service_date, max_poll) pairs.
+def _snapshot_exists(service_date, fs):
+    """True if an elapsed date already has a snapshot backup in S3.
 
-    The current date always needs one. An elapsed date needs one only while its
-    final archive is missing, unreadable, older than the store, or short of the
-    store's row count. Dates already archived through their max poll are skipped.
+    One snapshot is enough: later stragglers only add a small tail and the
+    durable archive replaces it soon. Missing or unreadable means snapshot.
+    """
+    key = f"{SNAPSHOT_PREFIX}{service_date}.parquet"
+    try:
+        archive_io.read_archive_meta(s3.full_path(key), filesystem=fs)
+    except FileNotFoundError:
+        return False
+    except Exception as e:
+        print(
+            f"  [snapshot] {key} metadata unreadable "
+            f"({type(e).__name__}: {e}) — re-snapshotting",
+            flush=True,
+        )
+        return False
+    return True
+
+
+def _snapshot_dates(db, current_service_date, stats, filesystem=None):
+    """Return (needed, final_archived) for an hourly snapshot pass.
+
+    `needed` is [(service_date, max_poll)] to write/upload. The current date
+    always needs one. An elapsed date needs one only while its final archive is
+    missing, unreadable, older than the store, or short of the store's row
+    count — and it has no snapshot yet; once one exists we wait for the archive
+    instead of rebuilding it hourly for stragglers.
+
+    `final_archived` is elapsed dates whose final archive covers the store; any
+    snapshot key for those can be removed. A date skipped because it already
+    has a snapshot is not final-archived and keeps that snapshot.
     """
     needed = []
+    final_archived = set()
     fs = filesystem
     for service_date, max_poll in stats:
         if not max_poll:
@@ -137,8 +165,7 @@ def _snapshot_dates(db, current_service_date, stats, filesystem=None):
                 s3.full_path(key), filesystem=fs
             )
         except FileNotFoundError:
-            needed.append((service_date, max_poll))
-            continue
+            archived_poll = archived_rows = None
         except Exception as e:
             print(
                 f"  [snapshot] {key} metadata unreadable "
@@ -147,14 +174,22 @@ def _snapshot_dates(db, current_service_date, stats, filesystem=None):
             )
             needed.append((service_date, max_poll))
             continue
-        store_count = db.count(service_date)
-        if (
-            not archived_poll
-            or max_poll > archived_poll
-            or (archived_rows is not None and store_count > archived_rows)
-        ):
-            needed.append((service_date, max_poll))
-    return needed
+        if archived_poll:
+            store_count = db.count(service_date)
+            if (
+                max_poll <= archived_poll
+                and (archived_rows is None or store_count <= archived_rows)
+            ):
+                final_archived.add(service_date)
+                continue
+        if _snapshot_exists(service_date, fs):
+            print(
+                f"  [snapshot] {service_date} snapshot already exists — skipping",
+                flush=True,
+            )
+            continue
+        needed.append((service_date, max_poll))
+    return needed, final_archived
 
 
 def _backup_snapshots(db, current_service_date, stats):
@@ -165,7 +200,7 @@ def _backup_snapshots(db, current_service_date, stats):
     source of truth, and the snapshot prefix has a lifecycle rule as a backstop.
     """
     try:
-        needed = _snapshot_dates(
+        needed, final_archived = _snapshot_dates(
             db, current_service_date, stats, filesystem=None
         )
     except Exception as e:
@@ -207,9 +242,7 @@ def _backup_snapshots(db, current_service_date, stats):
             ok = False
             print(f"  [snapshot] {key} upload failed — keeping local", flush=True)
 
-    for service_date, max_poll in stats:
-        if not max_poll or service_date in needed_dates:
-            continue
+    for service_date in final_archived:
         key = f"{SNAPSHOT_PREFIX}{service_date}.parquet"
         try:
             s3.delete_object(key)
