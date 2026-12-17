@@ -23,13 +23,14 @@ ROUTE_SCOPE_TYPES = {0, 3, 11}
 # instead of freezing the archive at the midnight switchover.
 ARCHIVE_QUIET_WINDOW_MINUTES = 60
 
-# Rows deleted per committed transaction while draining an aged-out service
-# date. A single DELETE of ~800K rows stalls the Pi's SD card and bloats the
-# WAL, so the archiver drains one date in bounded batches. The batch size is a
-# storage-tuning knob, not a per-run cap: the archiver keeps going until the
-# date is empty. Too large -> long writer-lock hold; too small -> more commits.
-PRUNE_DELETE_CHUNK = 20_000
+# Prune drain tuning. A single DELETE of ~800K rows stalls the host and bloats
+# the WAL, so the archiver drains an aged-out date in committed batches. The
+# batch size adapts to hit PRUNE_TXN_SECONDS: it halves/doubles per batch so
+# each DELETE transaction stays short enough that a waiting poller (60s busy
+# timeout) can take the writer lock, regardless of host I/O speed. The seed is
+# small so the first transaction can't hold the lock for long on a slow card.
+PRUNE_TXN_SECONDS = 1.5
+PRUNE_DELETE_CHUNK = 500
 
-# Yield between delete batches so the poller can acquire SQLite's writer lock.
-# This adds only a few seconds across a full ~800K-row drain.
-PRUNE_BATCH_PAUSE_SECONDS = 0.05
+# Yield between delete batches so a waiting poller can acquire the writer lock.
+PRUNE_BATCH_PAUSE_SECONDS = 0.1

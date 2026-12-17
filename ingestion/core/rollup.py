@@ -41,6 +41,7 @@ from core.constants import (
     EASTERN,
     PRUNE_BATCH_PAUSE_SECONDS,
     PRUNE_DELETE_CHUNK,
+    PRUNE_TXN_SECONDS,
 )
 from core.state import to_iso_date
 
@@ -153,7 +154,8 @@ def finalize_day(obs_db, service_date, state_dir, now=None, as_of_poll=None) -> 
 
 def prune_window(obs_db, state_dir, current_service_date, baseline=None, now=None, stats=None,
                  delete_limit=PRUNE_DELETE_CHUNK,
-                 pause_seconds=PRUNE_BATCH_PAUSE_SECONDS) -> tuple[dict, bool]:
+                 pause_seconds=PRUNE_BATCH_PAUSE_SECONDS,
+                 txn_seconds=PRUNE_TXN_SECONDS) -> tuple[dict, bool]:
     """Fold out-of-window service dates into the baseline, then drain the store.
 
     The store keeps only the 7-date week window (current_service_date through -6). Every
@@ -163,11 +165,14 @@ def prune_window(obs_db, state_dir, current_service_date, baseline=None, now=Non
     baseline) for `all` purposes, since build_current excludes folded dates
     from its store rollup.
 
-    A full date is drained in one call, in committed batches of `delete_limit`
-    rows (PRUNE_DELETE_CHUNK), pausing between batches so the poller can take
-    SQLite's writer lock. The baseline fold is saved *before* any local daily is
-    removed, so a crash mid-drain leaves the totals durable and the next run can
-    simply resume deleting. The caller still uploads the baseline afterward.
+    Dates are drained in committed batches whose size adapts to `txn_seconds`
+    (PRUNE_TXN_SECONDS) so the writer lock is released frequently enough for
+    the poller, with a pause between batches. The archiver's systemd
+    TimeoutStartSec (58min, just under the hourly timer) bounds the whole run;
+    if it fires mid-drain, the remaining rows are left for the next hourly run
+    to resume. The baseline fold is saved *before* any local daily is removed,
+    so a crash mid-drain leaves the totals durable and the next run can simply
+    resume deleting. The caller still uploads the baseline afterward.
 
     `stats` is an optional precomputed service_date_stats() (the per-date MAX
     poll scan) so the caller can compute it once per archiver run instead of here.
@@ -201,7 +206,10 @@ def prune_window(obs_db, state_dir, current_service_date, baseline=None, now=Non
 
     for service_date, _ in aged_out:
         n = obs_db.drain_service_date(
-            service_date, batch_size=delete_limit, pause_seconds=pause_seconds
+            service_date,
+            batch_size=delete_limit,
+            pause_seconds=pause_seconds,
+            txn_seconds=txn_seconds,
         )
         remaining = obs_db.count(service_date)
         if remaining == 0:

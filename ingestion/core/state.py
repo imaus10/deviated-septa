@@ -16,7 +16,12 @@ import sqlite3
 import time
 from datetime import datetime
 
-from core.constants import EARLY_TOLERANCE_SECONDS, LATE_TOLERANCE_SECONDS
+from core.constants import (
+    EARLY_TOLERANCE_SECONDS,
+    LATE_TOLERANCE_SECONDS,
+    PRUNE_DELETE_CHUNK,
+    PRUNE_TXN_SECONDS,
+)
 
 DEFAULT_STATE = {"service_date": None, "last_poll_ts": None}
 
@@ -286,30 +291,40 @@ class ObservationsDB:
         return cur.rowcount
 
     def drain_service_date(
-        self, service_date, batch_size=50000, pause_seconds=0.0
+        self,
+        service_date,
+        batch_size=PRUNE_DELETE_CHUNK,
+        pause_seconds=0.0,
+        txn_seconds=PRUNE_TXN_SECONDS,
     ) -> int:
         """Delete every row for a service date in bounded committed batches.
 
         A full-day DELETE (~800K rows) writes a huge WAL that cannot checkpoint
         on a slow card. This drains the date in one call, committing each batch
         and yielding between them so the poller can take the writer lock.
+
+        `batch_size` is the seed; each committed transaction is timed and the
+        next batch halves/doubles toward `txn_seconds`, so the writer lock is
+        not held much longer than that target regardless of host I/O speed.
+
         Returns the total number of rows deleted.
         """
         service_date = to_iso_date(service_date)
         deleted = 0
+        batch = max(1, int(batch_size))
         while True:
-            n = self.delete_service_date_batch(service_date, batch_size)
+            t0 = time.monotonic()
+            n = self.delete_service_date_batch(service_date, batch)
+            elapsed = time.monotonic() - t0
             deleted += n
             if n == 0:
                 return deleted
+            if txn_seconds and elapsed > 0:
+                target = int(batch * txn_seconds / elapsed)
+                target = max(max(1, batch // 2), min(batch * 2, target))
+                batch = max(1, target)
             if pause_seconds:
                 time.sleep(pause_seconds)
-
-    def delete_service_date(self, service_date, batch=50000, pause_seconds=0.0) -> int:
-        """Drop all rows for a service date in bounded committed batches."""
-        return self.drain_service_date(
-            service_date, batch_size=batch, pause_seconds=pause_seconds
-        )
 
 
 def load_state(state_dir) -> dict:

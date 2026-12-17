@@ -19,13 +19,13 @@ def _row(service_date, day=1):
     }
 
 
-def test_delete_service_date_batches(tmp_path):
+def test_drain_service_date_batches(tmp_path):
     db = ObservationsDB(tmp_path / "obs.db")
     rows = [{**_row("2026-08-28"), "trip_id": f"T{i}"} for i in range(25)]
     rows.append(_row("2026-08-29"))
     db.upsert(rows)
 
-    n = db.delete_service_date("2026-08-28", batch=10)  # 3 batches
+    n = db.drain_service_date("2026-08-28", batch_size=10, txn_seconds=0.1)
 
     assert n == 25
     assert db.count("2026-08-28") == 0

@@ -3,7 +3,7 @@ Description=Run Deviated SEPTA archiver hourly
 
 [Timer]
 OnCalendar=*-*-* *:30:00
-AccuracySec=5m
+AccuracySec=1s
 Persistent=true
 Unit=septa-archiver.service
 

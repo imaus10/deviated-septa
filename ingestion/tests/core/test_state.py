@@ -8,6 +8,19 @@ from core.state import (
 )
 
 
+class _FakeClock:
+    def __init__(self):
+        self.t = 0.0
+        self.sleeps = []
+
+    def monotonic(self):
+        self.t += 0.1
+        return self.t
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+
+
 def _row(
     trip_id="t1",
     stop_seq=1,
@@ -229,7 +242,7 @@ class TestServiceDateStats:
 
 
 class TestLifecycle:
-    def test_delete_service_date(self, tmp_path):
+    def test_drain_service_date_isolates_dates(self, tmp_path):
         db = ObservationsDB(tmp_path / "obs.db")
         try:
             db.upsert(
@@ -238,7 +251,7 @@ class TestLifecycle:
                     _row(trip_id="t2", service_date=date(2026, 8, 19)),
                 ]
             )
-            db.delete_service_date("2026-08-18")
+            db.drain_service_date("2026-08-18")
             assert db.count() == 1
             assert db.count("2026-08-19") == 1
             assert db.count("2026-08-18") == 0
@@ -267,8 +280,8 @@ class TestLifecycle:
             db.close()
 
     def test_drain_service_date_deletes_all_in_batches(self, tmp_path, monkeypatch):
-        sleeps = []
-        monkeypatch.setattr("core.state.time.sleep", sleeps.append)
+        clock = _FakeClock()
+        monkeypatch.setattr("core.state.time", clock)
         db = ObservationsDB(tmp_path / "obs.db")
         try:
             db.upsert(
@@ -279,11 +292,41 @@ class TestLifecycle:
                 + [_row(trip_id="keep", service_date=date(2026, 8, 19))]
             )
             assert db.drain_service_date(
-                "2026-08-18", batch_size=10, pause_seconds=0.05
+                "2026-08-18", batch_size=10, txn_seconds=0.1, pause_seconds=0.05
             ) == 25
             assert db.count("2026-08-18") == 0
             assert db.count("2026-08-19") == 1
-            assert sleeps == [0.05, 0.05, 0.05]
+            assert clock.sleeps == [0.05, 0.05, 0.05]
+        finally:
+            db.close()
+
+    def test_drain_service_date_adapts_batch_toward_target(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.setattr("core.state.time", _FakeClock())
+        db = ObservationsDB(tmp_path / "obs.db")
+        try:
+            db.upsert(
+                [
+                    _row(trip_id=f"t{i}", service_date=date(2026, 8, 18))
+                    for i in range(25)
+                ]
+            )
+            limits = []
+            real = db.delete_service_date_batch
+
+            def record(service_date, limit):
+                limits.append(limit)
+                return real(service_date, limit)
+
+            db.delete_service_date_batch = record
+            assert db.drain_service_date(
+                "2026-08-18",
+                batch_size=5,
+                txn_seconds=1.0,
+            ) == 25
+            assert db.count("2026-08-18") == 0
+            assert limits[:3] == [5, 10, 20]
         finally:
             db.close()
 
