@@ -127,6 +127,7 @@ private. See `infra/aws/`.
 | `core/constants.py` | Shared route-scope, on-time-window, archive, snapshot, and prune constants. |
 | `scripts/restore_state.py` | Rebuild local state from the S3 ledger (bootstrap/DR); streams parquet in bounded batches. Enumerates dates from the union of S3 archives + S3 snapshots + S3 dailies + local dailies so a date is never dropped because its archive went missing; raw rows prefer the final archive, then the snapshot; folded dates prefer the S3 **daily chronicle** (raw archive/snapshot parquet only when no daily exists, a staged local daily as the last resort, which is then re-uploaded to S3); a full restore wipes local baseline and *stages* `daily/` (removed only on success) so it can neither double-count nor destroy a date's last copy. |
 | `scripts/backfill_daily.py` | Rebuild a missing `state/daily/<sd>.json` from its raw archive. Dry-run default. Fail-closed: refuses to overwrite an existing daily, an unreadable footer, a row-count/category mismatch, or a short archive next to its neighbours. |
+| `scripts/migrate_observations_pk.py` | One-time offline PK migration of the live observations store to `(service_date, trip_id, stop_sequence)`: batch-copy to a new table, swap, recreate indexes, `integrity_check`, `VACUUM` + WAL checkpoint. `--dry-run` preview. |
 
 ## Frontend
 

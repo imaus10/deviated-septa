@@ -1,9 +1,11 @@
 """SQLite-backed observations store + state.json.
 
 The SQLite file is the live dedup store — one row per
-(trip_id, stop_sequence, service_date), UPSERTed each poll so the latest
-prediction wins. Per-route/per-stop totals are computed with GROUP BY on
-demand; the observed rows are the only source of truth.
+(service_date, trip_id, stop_sequence), UPSERTed each poll so the latest
+prediction wins. service_date leads the PK so date-scoped reads and deletes are
+contiguous ranges instead of random lookups across the whole B-tree.
+Per-route/per-stop totals are computed with GROUP BY on demand; the observed
+rows are the only source of truth.
 
 state.json holds just session metadata (service date + last poll time).
 The daily/weekly/all-time rollup files and the parquet raw archive are
@@ -25,8 +27,9 @@ from core.constants import (
 
 DEFAULT_STATE = {"service_date": None, "last_poll_ts": None}
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS observations (
+OBSERVATIONS_PK = ("service_date", "trip_id", "stop_sequence")
+
+OBSERVATIONS_TABLE_SQL = """CREATE TABLE IF NOT EXISTS {name} (
     trip_id        text NOT NULL,
     stop_sequence  integer NOT NULL,
     service_date   text NOT NULL,
@@ -37,8 +40,20 @@ CREATE TABLE IF NOT EXISTS observations (
     vehicle_id     text,
     predicted_time integer,
     poll_timestamp integer,
-    PRIMARY KEY (trip_id, stop_sequence, service_date)
-) WITHOUT ROWID;
+    PRIMARY KEY (service_date, trip_id, stop_sequence)
+) WITHOUT ROWID;"""
+
+OBSERVATION_INDEX_SQL = (
+    "CREATE INDEX IF NOT EXISTS idx_observations_sd_route ON observations (service_date, route_id, delay_seconds);",
+    "CREATE INDEX IF NOT EXISTS idx_observations_sd_stop ON observations (service_date, stop_id, delay_seconds);",
+    "CREATE INDEX IF NOT EXISTS idx_observations_poll_ts ON observations (poll_timestamp);",
+    # Covers service_date_stats (GROUP BY service_date, MAX(poll_timestamp)).
+    "CREATE INDEX IF NOT EXISTS idx_observations_sd_poll ON observations (service_date, poll_timestamp);",
+)
+
+SCHEMA = (
+    OBSERVATIONS_TABLE_SQL.format(name="observations")
+    + """
 -- Covering composites for the rollup GROUP BYs: rows are ordered by
 -- service_date then entity, so SQLite groups incrementally (no temp b-tree),
 -- and delay_seconds is included so COUNT/SUM run index-only. The hour rollup
@@ -48,12 +63,17 @@ CREATE TABLE IF NOT EXISTS observations (
 DROP INDEX IF EXISTS idx_observations_routes;
 DROP INDEX IF EXISTS idx_observations_stops;
 DROP INDEX IF EXISTS idx_observations_service_date;
-CREATE INDEX IF NOT EXISTS idx_observations_sd_route ON observations (service_date, route_id, delay_seconds);
-CREATE INDEX IF NOT EXISTS idx_observations_sd_stop ON observations (service_date, stop_id, delay_seconds);
-CREATE INDEX IF NOT EXISTS idx_observations_poll_ts ON observations (poll_timestamp);
--- Covers service_date_stats (GROUP BY service_date, MAX(poll_timestamp)).
-CREATE INDEX IF NOT EXISTS idx_observations_sd_poll ON observations (service_date, poll_timestamp);
 """
+    + "\n".join(OBSERVATION_INDEX_SQL)
+    + "\n"
+)
+
+
+def table_primary_key(conn, table: str = "observations") -> tuple[str, ...]:
+    """Primary-key column names in key order, from PRAGMA table_info."""
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    keyed = sorted((row[5], row[1]) for row in rows if row[5])
+    return tuple(name for _, name in keyed)
 
 
 def _to_unix(dt) -> int | None:
@@ -79,6 +99,13 @@ class ObservationsDB:
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.executescript(SCHEMA)
         self.conn.commit()
+        pk = table_primary_key(self.conn)
+        if pk != OBSERVATIONS_PK:
+            self.conn.close()
+            raise RuntimeError(
+                f"observations primary key is {pk}, expected {OBSERVATIONS_PK} — "
+                "run ingestion/scripts/migrate_observations_pk.py offline first"
+            )
 
     def close(self):
         self.conn.close()
@@ -92,7 +119,7 @@ class ObservationsDB:
             "  route_id, stop_id, delay_seconds, category, vehicle_id, "
             "  predicted_time, poll_timestamp) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT (trip_id, stop_sequence, service_date) DO UPDATE SET "
+            "ON CONFLICT (service_date, trip_id, stop_sequence) DO UPDATE SET "
             "  route_id=excluded.route_id, "
             "  stop_id=excluded.stop_id, "
             "  delay_seconds=excluded.delay_seconds, "
@@ -133,7 +160,7 @@ class ObservationsDB:
             "  route_id, stop_id, delay_seconds, category, vehicle_id, "
             "  predicted_time, poll_timestamp) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT (trip_id, stop_sequence, service_date) DO UPDATE SET "
+            "ON CONFLICT (service_date, trip_id, stop_sequence) DO UPDATE SET "
             "  route_id=excluded.route_id, "
             "  stop_id=excluded.stop_id, "
             "  delay_seconds=excluded.delay_seconds, "
@@ -275,15 +302,15 @@ class ObservationsDB:
     def delete_service_date_batch(self, service_date, limit) -> int:
         """Delete up to `limit` rows for a service date; commit + return count.
 
-        Deletes exact (trip_id, stop_sequence, service_date) rows, so a trip with
+        Deletes exact (service_date, trip_id, stop_sequence) rows, so a trip with
         many stops cannot overshoot the batch. One small committed transaction
         keeps the WAL bounded and releases SQLite's writer lock between chunks.
         """
         service_date = to_iso_date(service_date)
         cur = self.conn.execute(
             "DELETE FROM observations "
-            "WHERE (trip_id, stop_sequence, service_date) IN ("
-            "  SELECT trip_id, stop_sequence, service_date FROM observations "
+            "WHERE (service_date, trip_id, stop_sequence) IN ("
+            "  SELECT service_date, trip_id, stop_sequence FROM observations "
             "  WHERE service_date = ? LIMIT ?)",
             (service_date, limit),
         )
