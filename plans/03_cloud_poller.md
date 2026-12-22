@@ -770,3 +770,22 @@ scans like `service_date_stats()`. It would not change the upsert path (per-row 
 maintenance dominates) and would require the archiver to finalize dailies promptly
 plus a validated straggler policy — so this is a separate investigation, not part of
 this migration.
+
+## Addendum: snapshot/prune contention on the 1 GB host
+
+**Outcome (2026-12-22).** Resolved. Two issues compounded: the old batch
+`DELETE ... IN (SELECT ... LIMIT)` planned a full scan per batch, and the old PK
+scattered each service date across the B-tree. Adaptive pruning + the 58min
+timeout and snapshot dedupe shipped first but did not stop lockouts; the
+point-delete hotfix (`b60f5c7`) fixed the DELETE plan. Draining was still slow,
+so the PK was migrated offline (`scripts/migrate_observations_pk.py`: 4.59M rows,
+VACUUM `1.7G → ~823MB`). Poller cycles returned to `10–13s`, archiver passes to
+`~12s`, and lockouts stopped.
+
+**Window shrink not needed.** A local 2×2 benchmark (old/new PK × 7/3 dates)
+showed the PK migration gave the material read/snapshot speedup; shrinking the
+window mostly reduced row count without fixing per-row access cost, while adding
+prune/restore/daily complexity. Keep the 7-date raw window.
+
+**Not done.** `Nice=10`/`IOSchedulingClass=idle` and SQLite pragmas were left
+unchanged.
