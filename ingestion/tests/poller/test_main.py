@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import poller.main as main
 from core.state import ObservationsDB
@@ -30,6 +30,33 @@ def test_drain_service_date_batches(tmp_path):
     assert n == 25
     assert db.count("2026-08-28") == 0
     assert db.count("2026-08-29") == 1  # other dates untouched
+
+
+def test_resolve_current_service_date_skips_store_query_when_present():
+    class NoStoreQuery:
+        def store_dates(self):
+            raise AssertionError("store_dates should not be queried")
+
+    present = {date(2026, 8, 19), date(2026, 8, 20)}
+    assert main._resolve_current_service_date(present, NoStoreQuery()) == "2026-08-20"
+
+
+def test_resolve_current_service_date_falls_back_to_store():
+    class FakeDB:
+        def store_dates(self):
+            return ["2026-08-18", "2026-08-19"]
+
+    assert main._resolve_current_service_date(set(), FakeDB()) == "2026-08-19"
+
+
+def test_resolve_current_service_date_falls_back_to_eastern_today(monkeypatch):
+    monkeypatch.setattr(main, "_eastern_today", lambda: "2026-08-21")
+
+    class EmptyDB:
+        def store_dates(self):
+            return []
+
+    assert main._resolve_current_service_date(set(), EmptyDB()) == "2026-08-21"
 
 
 class _FakeStatic:

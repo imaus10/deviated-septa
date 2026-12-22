@@ -46,6 +46,14 @@ def _eastern_today() -> str:
     return datetime.now(EASTERN).date().isoformat()
 
 
+def _resolve_current_service_date(present, db) -> str:
+    """Newest service date from this poll, or a fallback for an empty feed."""
+    if present:
+        return max(present).isoformat()
+    store_dates = db.store_dates()
+    return store_dates[-1] if store_dates else _eastern_today()
+
+
 def _existing_registry(key: str) -> dict:
     """Registry rows already on S3 ({} if none yet)."""
     if not s3.object_exists(key):
@@ -186,14 +194,9 @@ def main():
 
         present = {r["service_date"] for r in rows}
         t = time.perf_counter()
-        store_dates = db.store_dates()
-        current_service_date = (
-            max(present).isoformat()
-            if present
-            else (store_dates[-1] if store_dates else _eastern_today())
-        )
+        current_service_date = _resolve_current_service_date(present, db)
         print(f"  service date: {current_service_date}", flush=True)
-        _log_time("store", time.perf_counter() - t)
+        _log_time("service date", time.perf_counter() - t)
 
         t_rollup = time.perf_counter()
         current = build_current(db, metadata, str(STATE_DIR), current_service_date=current_service_date)
