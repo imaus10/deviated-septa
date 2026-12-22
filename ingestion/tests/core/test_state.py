@@ -279,6 +279,24 @@ class TestLifecycle:
         finally:
             db.close()
 
+    def test_delete_service_date_batch_queries_use_seeks_not_scans(self, tmp_path):
+        db = ObservationsDB(tmp_path / "obs.db")
+        try:
+            select_plan = db.conn.execute(
+                "EXPLAIN QUERY PLAN SELECT trip_id, stop_sequence FROM observations "
+                "WHERE service_date = ? LIMIT ?",
+                ("2026-08-18", 2),
+            ).fetchall()
+            delete_plan = db.conn.execute(
+                "EXPLAIN QUERY PLAN DELETE FROM observations "
+                "WHERE trip_id = ? AND stop_sequence = ? AND service_date = ?",
+                ("a", 1, "2026-08-18"),
+            ).fetchall()
+            assert all("SCAN observations" not in row[3] for row in select_plan)
+            assert all("SCAN observations" not in row[3] for row in delete_plan)
+        finally:
+            db.close()
+
     def test_drain_service_date_deletes_all_in_batches(self, tmp_path, monkeypatch):
         clock = _FakeClock()
         monkeypatch.setattr("core.state.time", clock)
