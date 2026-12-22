@@ -302,17 +302,27 @@ class ObservationsDB:
     def delete_service_date_batch(self, service_date, limit) -> int:
         """Delete up to `limit` rows for a service date; commit + return count.
 
-        Deletes exact (service_date, trip_id, stop_sequence) rows, so a trip with
-        many stops cannot overshoot the batch. One small committed transaction
-        keeps the WAL bounded and releases SQLite's writer lock between chunks.
+        Select a bounded set of keys via the date-leading PK, then delete by PK.
+        SQLite's `DELETE ... LIMIT` requires the optional
+        SQLITE_ENABLE_UPDATE_DELETE_LIMIT compile flag (not in our build), and
+        `IN (SELECT ... LIMIT)` scans the whole date per batch. One small
+        committed transaction keeps the WAL bounded and releases the writer lock.
         """
         service_date = to_iso_date(service_date)
-        cur = self.conn.execute(
-            "DELETE FROM observations "
-            "WHERE (service_date, trip_id, stop_sequence) IN ("
-            "  SELECT service_date, trip_id, stop_sequence FROM observations "
-            "  WHERE service_date = ? LIMIT ?)",
+        keys = self.conn.execute(
+            "SELECT trip_id, stop_sequence FROM observations "
+            "WHERE service_date = ? LIMIT ?",
             (service_date, limit),
+        ).fetchall()
+        if not keys:
+            return 0
+        cur = self.conn.executemany(
+            "DELETE FROM observations "
+            "WHERE service_date = ? AND trip_id = ? AND stop_sequence = ?",
+            [
+                (service_date, trip_id, stop_sequence)
+                for trip_id, stop_sequence in keys
+            ],
         )
         self.conn.commit()
         return cur.rowcount
