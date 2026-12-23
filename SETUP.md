@@ -17,10 +17,13 @@ Copy `.env.example` to `.env` and fill in:
 |---|---|
 | `S3_BUCKET` | S3 bucket name (`deviated-septa-dev` or `-prod`) |
 | `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | Poller IAM creds (bucket-scoped) |
-| `VITE_PUBLIC_URL` | Frontend data source — the S3 `public/` URL the dashboard fetches `current.json` + `geometries.json` from |
+| `SNS_TOPIC_ARN` | SNS alerts topic — required in prod, optional in dev |
+| `VITE_PUBLIC_URL` | Optional local frontend override (defaults to the prod S3 `public/` URL) |
 
-Prod creds live in a separate `.env.prod` (gitignored); the poller/restore scripts load it via
-`--env-file` or pre-exported vars.
+Ingestion entrypoints load the repo-root `.env` via `core.config`; existing environment
+variables take precedence. Production gets the same variables from systemd's
+`/etc/septa/septa.env`. Prod creds live in a separate `.env.prod` (gitignored); the
+poller/restore scripts load it via `--env-file` or pre-exported vars.
 
 ---
 
@@ -110,6 +113,6 @@ npm run build    # production build → dist/
 Set `VITE_PUBLIC_URL` in root `.env` to a reachable data source (e.g. the dev bucket's
 `https://deviated-septa-dev.s3.amazonaws.com/public`) to develop against real data.
 
-Deploy: push to `main` touching `frontend/**` → `.github/workflows/deploy-frontend.yml` builds with the
-`VITE_PUBLIC_URL` GitHub secret and publishes to GitHub Pages. Set the secret to the S3 `public/`
-URL (CloudFront domain when `use_cloudfront=true`, otherwise the bucket endpoint).
+Deploy: push to `main` touching `frontend/**` → `.github/workflows/deploy-frontend.yml` builds
+and publishes the production frontend to GitHub Pages. Production intentionally uses the built-in
+prod S3 `public/` URL default; `VITE_PUBLIC_URL` is only needed for local dev overrides.

@@ -301,7 +301,7 @@ set +a
 : "${S3_SECRET_ACCESS_KEY:?S3_SECRET_ACCESS_KEY missing}"
 export AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY_ID"
 export AWS_SECRET_ACCESS_KEY="$S3_SECRET_ACCESS_KEY"
-export AWS_DEFAULT_REGION="${S3_REGION:-us-east-1}"
+export AWS_DEFAULT_REGION="us-east-1"
 aws s3api head-object --bucket "$S3_BUCKET" --key public/current.json >/dev/null
 """
 
@@ -413,7 +413,7 @@ set -a
 set +a
 export AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY_ID"
 export AWS_SECRET_ACCESS_KEY="$S3_SECRET_ACCESS_KEY"
-export AWS_DEFAULT_REGION="${S3_REGION:-us-east-1}"
+export AWS_DEFAULT_REGION="us-east-1"
 aws s3api head-object \
   --bucket "$S3_BUCKET" \
   --key public/current.json \

@@ -14,12 +14,6 @@ variable "use_cloudfront" {
   default     = false
 }
 
-variable "region" {
-  description = "AWS region"
-  type        = string
-  default     = "us-east-1"
-}
-
 variable "github_repository" {
   description = "GitHub repository allowed to deploy releases (owner/name)"
   type        = string

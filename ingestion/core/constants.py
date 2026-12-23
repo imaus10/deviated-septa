@@ -3,6 +3,7 @@
 from zoneinfo import ZoneInfo
 
 EASTERN = ZoneInfo("America/New_York")
+AWS_REGION = "us-east-1"
 
 # S3 prefix for hourly current/unarchived snapshots.
 SNAPSHOT_PREFIX = "state/snapshot/"

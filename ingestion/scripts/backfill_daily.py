@@ -37,7 +37,7 @@ if str(INGESTION_DIR) not in sys.path:
 import core.s3 as s3
 from core.archive_io import read_archive_meta, stream_observation
 from core.constants import CATEGORY_COUNT_KEYS, EASTERN
-from core.paths import STATE_DIR
+from core.config import STATE_DIR
 from core.rollup import accumulate_totals, write_json
 
 OBSERVATION_PREFIX = "archive/observations"

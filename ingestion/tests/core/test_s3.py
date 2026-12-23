@@ -86,7 +86,7 @@ def _set_env(monkeypatch, **kw):
         monkeypatch.setenv(k, v)
 
 
-class TestUploadFile:
+class TestUploadMetadata:
     def test_publishes_current_json_with_cache_control(self, monkeypatch, tmp_path):
         _set_env(
             monkeypatch,
@@ -99,7 +99,14 @@ class TestUploadFile:
         p = tmp_path / "current.json"
         p.write_text("{}", encoding="utf-8")
 
-        s3.upload_file(p, "public/current.json", cache_control="max-age=55, stale-while-revalidate=5")
+        assert (
+            s3.upload(
+                "public/current.json",
+                p,
+                cache_control="max-age=55, stale-while-revalidate=5",
+            )
+            is True
+        )
 
         assert len(fake.calls) == 1
         path, bucket, key, extra = fake.calls[0]
@@ -123,7 +130,7 @@ class TestUploadFile:
         p = tmp_path / "current.json.gz"
         p.write_bytes(b"gzipped")
 
-        s3.upload_file(p, "public/current.json", content_encoding="gzip")
+        assert s3.upload("public/current.json", p, content_encoding="gzip") is True
 
         path, bucket, key, extra = fake.calls[0]
         assert key == "public/current.json"
@@ -151,6 +158,24 @@ class TestObjectExists:
 
 
 class TestUpload:
+    def test_missing_bucket_propagates(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("S3_BUCKET", raising=False)
+        p = tmp_path / "current.json"
+        p.write_text("{}", encoding="utf-8")
+
+        with pytest.raises(RuntimeError, match="S3_BUCKET is required"):
+            s3.upload("public/current.json", p)
+
+    def test_missing_credentials_propagate(self, monkeypatch, tmp_path):
+        _set_env(monkeypatch, S3_BUCKET="b")
+        monkeypatch.delenv("S3_ACCESS_KEY_ID", raising=False)
+        monkeypatch.delenv("S3_SECRET_ACCESS_KEY", raising=False)
+        p = tmp_path / "current.json"
+        p.write_text("{}", encoding="utf-8")
+
+        with pytest.raises(KeyError):
+            s3.upload("public/current.json", p)
+
     def test_returns_true_on_success(self, monkeypatch, tmp_path):
         _set_env(monkeypatch, S3_BUCKET="b", S3_ACCESS_KEY_ID="AK", S3_SECRET_ACCESS_KEY="SK")
         fake = FakeClient()
@@ -161,7 +186,7 @@ class TestUpload:
         assert s3.upload("public/current.json", p) is True
         assert len(fake.calls) == 1
 
-    def test_retries_then_returns_false(self, monkeypatch, tmp_path):
+    def test_returns_false_on_failure(self, monkeypatch, tmp_path):
         _set_env(monkeypatch, S3_BUCKET="b", S3_ACCESS_KEY_ID="AK", S3_SECRET_ACCESS_KEY="SK")
         fake = FakeClient()
         attempts = []
@@ -176,7 +201,7 @@ class TestUpload:
         p.write_text("{}", encoding="utf-8")
 
         assert s3.upload("public/current.json", p) is False
-        assert attempts == ["public/current.json", "public/current.json"]
+        assert attempts == ["public/current.json"]
 
 
 class TestListObjects:
@@ -279,6 +304,7 @@ class TestMakeClient:
         assert kwargs["aws_access_key_id"] == "AK"
         assert kwargs["aws_secret_access_key"] == "SK"
         assert kwargs["region_name"] == "us-east-1"
+        assert kwargs["config"].retries == {"mode": "standard", "max_attempts": 5}
         assert "profile_name" not in kwargs and "ChainProvider" not in str(kwargs)
 
 

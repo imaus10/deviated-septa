@@ -23,7 +23,7 @@ from core.constants import (
     PRUNE_DELETE_CHUNK,
     SNAPSHOT_PREFIX,
 )
-from core.paths import STATE_DIR
+from core.config import STATE_DIR
 from core.rollup import prune_window, refresh_daily_chronicle, save_baseline
 from core.state import ObservationsDB, load_state
 

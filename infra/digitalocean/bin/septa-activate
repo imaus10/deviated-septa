@@ -20,6 +20,11 @@ PYTHON_BIN="$CURRENT_LINK/ingestion/.venv/bin/python"
 
 [[ -r "$ENV_FILE" ]] || die "missing $ENV_FILE; run configure-env first"
 grep -q '^S3_BUCKET=.' "$ENV_FILE" || die "$ENV_FILE does not define S3_BUCKET"
+grep -q '^S3_ACCESS_KEY_ID=.' "$ENV_FILE" || die "$ENV_FILE does not define S3_ACCESS_KEY_ID"
+grep -q '^S3_SECRET_ACCESS_KEY=.' "$ENV_FILE" || die "$ENV_FILE does not define S3_SECRET_ACCESS_KEY"
+if grep -q '^S3_BUCKET=.*-prod$' "$ENV_FILE"; then
+  grep -q '^SNS_TOPIC_ARN=.' "$ENV_FILE" || die "$ENV_FILE does not define SNS_TOPIC_ARN for prod"
+fi
 [[ -x "$PYTHON_BIN" ]] || die "active release missing python: $PYTHON_BIN"
 
 systemctl daemon-reload

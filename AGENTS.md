@@ -123,7 +123,7 @@ private. See `infra/aws/`.
 | `core/rollup.py` | `build_current()`, `prune_window()`, `refresh_daily_chronicle()`, baseline helpers. |
 | `core/s3.py` | Upload/read S3 (explicit `S3_*` creds, never the default chain), pyarrow filesystem. |
 | `core/archive_io.py` | Parquet writers/readers; consolidation-aware `build_registries()` (active open-ended, dropped routes closed with observation-derived `valid_to` windows, existing rows never deleted/reopened). |
-| `core/paths.py` | Canonical `DATA_DIR`/`STATE_DIR`/`STATIC_DB` paths with optional `SEPTA_DATA_DIR`/`SEPTA_STATE_DIR` overrides. |
+| `core/config.py` | Strict `S3_BUCKET`/environment/SNS config and canonical `DATA_DIR`/`STATE_DIR`/`STATIC_DB` paths (optional `SEPTA_DATA_DIR`/`SEPTA_STATE_DIR` overrides); loads repo-root `.env` for local runs (systemd env in prod). |
 | `core/constants.py` | Shared route-scope, on-time-window, archive, snapshot, and prune constants. |
 | `scripts/restore_state.py` | Rebuild local state from the S3 ledger (bootstrap/DR); streams parquet in bounded batches. Enumerates dates from the union of S3 archives + S3 snapshots + S3 dailies + local dailies so a date is never dropped because its archive went missing; raw rows prefer the final archive, then the snapshot; folded dates prefer the S3 **daily chronicle** (raw archive/snapshot parquet only when no daily exists, a staged local daily as the last resort, which is then re-uploaded to S3); a full restore wipes local baseline and *stages* `daily/` (removed only on success) so it can neither double-count nor destroy a date's last copy. |
 | `scripts/backfill_daily.py` | Rebuild a missing `state/daily/<sd>.json` from its raw archive. Dry-run default. Fail-closed: refuses to overwrite an existing daily, an unreadable footer, a row-count/category mismatch, or a short archive next to its neighbours. |
@@ -182,8 +182,9 @@ Frontend reads root `.env` via Vite's `envDir: '..'`. `VITE_PUBLIC_URL` is the S
 - `.github/workflows/deploy-poller.yml`: runs tests, builds a release tarball/checksum, uploads
   to S3 via GitHub OIDC, injects the host env, and SSHes to `deploy <sha>`. It does not activate
   timers.
-- `.github/workflows/deploy-frontend.yml`: builds the frontend with the `VITE_PUBLIC_URL` secret and
-  publishes to GitHub Pages. Triggers only on `frontend/**` pushes + manual `workflow_dispatch`.
+- `.github/workflows/deploy-frontend.yml`: publishes the production frontend to GitHub Pages
+  (the production URL is the built-in S3 default; local dev overrides `VITE_PUBLIC_URL`).
+  Triggers only on `frontend/**` pushes + manual `workflow_dispatch`.
 - `.github/workflows/poll.yml.disabled` is disabled; host systemd timers are the poller.
 
 ## Environment variables (local root `.env`; host `/etc/septa/septa.env`)
@@ -192,11 +193,16 @@ Frontend reads root `.env` via Vite's `envDir: '..'`. `VITE_PUBLIC_URL` is the S
 |----------|---------|---------|
 | `S3_BUCKET` | Poller/archiver/scripts | S3 bucket name (`deviated-septa-dev` or `-prod`) |
 | `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | Poller/archiver/scripts | Poller IAM creds (explicit, never default chain) |
+| `SNS_TOPIC_ARN` | Failure notifier | Prod required; optional in dev (missing skips notification) |
 | `SEPTA_DATA_DIR` | Poller/scripts | Override GTFS data directory (default `ingestion/data`) |
 | `SEPTA_STATE_DIR` | Poller/archiver/scripts | Override local state directory (default `ingestion/state`) |
-| `VITE_PUBLIC_URL` | Frontend | S3 `public/` URL (CloudFront domain or bucket endpoint) |
+| `VITE_PUBLIC_URL` | Frontend | Optional local override; production defaults to the prod S3 `public/` URL |
 
-On the droplet, CI writes `/etc/septa/septa.env` (`0600`) via `configure-env`; the systemd
-services set `SEPTA_DATA_DIR=/var/lib/septa/data` and `SEPTA_STATE_DIR=/var/lib/septa/state`.
+AWS clients are fixed to `us-east-1`; there is no region environment override.
+
+Locally, `core.config` loads the repo-root `.env` at import; existing env vars win and a missing
+file is a no-op. On the droplet, CI writes `/etc/septa/septa.env` (`0600`) via `configure-env`;
+the systemd services set `SEPTA_DATA_DIR=/var/lib/septa/data` and
+`SEPTA_STATE_DIR=/var/lib/septa/state`.
 Local prod creds live in `.env.prod` (gitignored); local scripts load it via `--env-file` or
 pre-exported vars. `.env` and `.env.prod` are gitignored.

@@ -11,9 +11,12 @@ import json
 import os
 
 import boto3
+from botocore.config import Config
 import pyarrow.fs as pa_fs
 
-DEFAULT_REGION = "us-east-1"
+import core.config as config
+from core.constants import AWS_REGION
+
 # Safe-ish timeouts for ranged parquet reads over the Pi's flaky WiFi: a stuck
 # request fails fast instead of hanging a cron/restore path indefinitely.
 FS_CONNECT_TIMEOUT = 10.0
@@ -26,7 +29,7 @@ def full_path(key: str) -> str:
     pyarrow's S3FileSystem treats the first path component as the bucket, so
     archive keys need the bucket name prepended.
     """
-    return f"{os.environ['S3_BUCKET']}/{key}"
+    return f"{config.bucket()}/{key}"
 
 
 def filesystem() -> pa_fs.S3FileSystem:
@@ -39,7 +42,7 @@ def filesystem() -> pa_fs.S3FileSystem:
     return pa_fs.S3FileSystem(
         access_key=os.environ["S3_ACCESS_KEY_ID"],
         secret_key=os.environ["S3_SECRET_ACCESS_KEY"],
-        region=DEFAULT_REGION,
+        region=AWS_REGION,
         connect_timeout=FS_CONNECT_TIMEOUT,
         request_timeout=FS_REQUEST_TIMEOUT,
     )
@@ -48,42 +51,20 @@ def filesystem() -> pa_fs.S3FileSystem:
 def _make_client() -> boto3.client:
     return boto3.client(
         "s3",
-        region_name=DEFAULT_REGION,
+        region_name=AWS_REGION,
         aws_access_key_id=os.environ["S3_ACCESS_KEY_ID"],
         aws_secret_access_key=os.environ["S3_SECRET_ACCESS_KEY"],
+        config=Config(retries={"mode": "standard", "max_attempts": 5}),
     )
 
 
-def upload_file(
-    local_path,
-    key: str,
-    *,
-    bucket: str | None = None,
-    client=None,
-    cache_control: str | None = None,
-    content_type: str = "application/json",
-    content_encoding: str | None = None,
-) -> None:
-    """Upload a local file to s3://bucket/key."""
-    bucket = bucket or os.environ["S3_BUCKET"]
-    client = client or _make_client()
-    extra = {}
-    if cache_control:
-        extra["CacheControl"] = cache_control
-    if content_type:
-        extra["ContentType"] = content_type
-    if content_encoding:
-        extra["ContentEncoding"] = content_encoding
-    client.upload_file(str(local_path), bucket, key, ExtraArgs=extra or None)
-
-
-def object_exists(key: str, *, bucket: str | None = None, client=None) -> bool:
-    """True if s3://bucket/key exists. False on any error (incl. 404).
+def object_exists(key: str, *, client=None) -> bool:
+    """True if the key exists in the configured bucket. False on any error.
 
     Errors are treated as "does not exist" so callers skip/re-upload without
     blocking on a transient S3 hiccup.
     """
-    bucket = bucket or os.environ["S3_BUCKET"]
+    bucket = config.bucket()
     client = client or _make_client()
     try:
         client.head_object(Bucket=bucket, Key=key)
@@ -92,14 +73,14 @@ def object_exists(key: str, *, bucket: str | None = None, client=None) -> bool:
         return False
 
 
-def read_json(key: str, *, bucket: str | None = None, client=None) -> dict | None:
-    """Read + parse a JSON object from S3. None if the key doesn't exist.
+def read_json(key: str, *, client=None) -> dict | None:
+    """Read + parse a JSON object from the configured bucket. None if missing.
 
     Only a missing key (NoSuchKey/404) maps to None; any other error propagates
     so a restore/DR read fails loudly instead of silently treating a transient S3
     problem as "no chronicle for this date."
     """
-    bucket = bucket or os.environ["S3_BUCKET"]
+    bucket = config.bucket()
     client = client or _make_client()
     try:
         body = client.get_object(Bucket=bucket, Key=key)["Body"].read()
@@ -108,26 +89,40 @@ def read_json(key: str, *, bucket: str | None = None, client=None) -> dict | Non
     return json.loads(body)
 
 
-def upload(key: str, path, **meta) -> bool:
-    """Best-effort upload with a single retry; local file always stays truth.
+def upload(
+    key: str,
+    path,
+    *,
+    cache_control: str | None = None,
+    content_type: str = "application/json",
+    content_encoding: str | None = None,
+) -> bool:
+    """Best-effort upload to the configured bucket; local files remain truth.
 
-    S3 is non-authoritative, so a failed upload only warns rather than failing
-    the poll cycle. Returns True on success, False if the upload failed (after
-    one retry).
+    Botocore handles transient retries. Configuration and client-creation errors
+    propagate. A failed transfer warns and returns False rather than failing the
+    poll cycle.
     """
-    for attempt in range(2):
-        try:
-            upload_file(path, key, **meta)
-            return True
-        except Exception as e:
-            last_err = e
-    print(f"  [s3] upload failed for {key}: {last_err}", flush=True)
-    return False
+    extra = {}
+    if cache_control:
+        extra["CacheControl"] = cache_control
+    if content_type:
+        extra["ContentType"] = content_type
+    if content_encoding:
+        extra["ContentEncoding"] = content_encoding
+    bucket = config.bucket()
+    client = _make_client()
+    try:
+        client.upload_file(str(path), bucket, key, ExtraArgs=extra or None)
+        return True
+    except Exception as e:
+        print(f"  [s3] upload failed for {key}: {e}", flush=True)
+        return False
 
 
-def list_objects(prefix: str, *, bucket: str | None = None, client=None) -> list[str]:
+def list_objects(prefix: str, *, client=None) -> list[str]:
     """List object keys under a prefix, handling pagination."""
-    bucket = bucket or os.environ["S3_BUCKET"]
+    bucket = config.bucket()
     client = client or _make_client()
     keys = []
     kwargs = {"Bucket": bucket, "Prefix": prefix}
@@ -144,11 +139,10 @@ def download_file(
     local_path,
     key: str,
     *,
-    bucket: str | None = None,
     client=None,
 ) -> None:
-    """Download s3://bucket/key to a local file."""
-    bucket = bucket or os.environ["S3_BUCKET"]
+    """Download a key from the configured bucket to a local file."""
+    bucket = config.bucket()
     client = client or _make_client()
     client.download_file(bucket, key, str(local_path))
 
@@ -156,10 +150,9 @@ def download_file(
 def delete_object(
     key: str,
     *,
-    bucket: str | None = None,
     client=None,
 ) -> None:
-    """Delete s3://bucket/key (recovery + live-snapshot cleanup)."""
-    bucket = bucket or os.environ["S3_BUCKET"]
+    """Delete a key from the configured bucket (recovery + snapshot cleanup)."""
+    bucket = config.bucket()
     client = client or _make_client()
     client.delete_object(Bucket=bucket, Key=key)

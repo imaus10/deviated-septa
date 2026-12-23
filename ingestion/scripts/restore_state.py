@@ -44,7 +44,7 @@ if str(INGESTION_DIR) not in sys.path:
 import core.s3 as s3
 from core.archive_io import OBSERVATION_COLUMNS, read_archive_meta, stream_observation
 from core.constants import EASTERN, SNAPSHOT_PREFIX
-from core.paths import DATA_DIR, STATE_DIR
+from core.config import DATA_DIR, STATE_DIR
 from core.rollup import (
     accumulate_totals,
     add_to_baseline,

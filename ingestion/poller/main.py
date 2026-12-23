@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 import core.archive_io as archive_io
 import core.s3 as s3
 from core.constants import EASTERN
-from core.paths import DATA_DIR, STATIC_DB, STATE_DIR
+from core.config import DATA_DIR, STATIC_DB, STATE_DIR
 from core.rollup import build_current, write_json
 from core.state import ObservationsDB, save_state
 

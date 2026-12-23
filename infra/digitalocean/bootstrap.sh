@@ -297,6 +297,11 @@ fi
 if [[ "$ENABLE" -eq 1 ]]; then
   [[ -r "$ENV_FILE" ]] || die "--enable requires $ENV_FILE"
   grep -q '^S3_BUCKET=' "$ENV_FILE" || die "--enable requires S3_BUCKET in $ENV_FILE"
+  grep -q '^S3_ACCESS_KEY_ID=' "$ENV_FILE" || die "--enable requires S3_ACCESS_KEY_ID in $ENV_FILE"
+  grep -q '^S3_SECRET_ACCESS_KEY=' "$ENV_FILE" || die "--enable requires S3_SECRET_ACCESS_KEY in $ENV_FILE"
+  if grep -q '^S3_BUCKET=.*-prod$' "$ENV_FILE"; then
+    grep -q '^SNS_TOPIC_ARN=' "$ENV_FILE" || die "--enable requires SNS_TOPIC_ARN for prod in $ENV_FILE"
+  fi
   systemctl enable --now septa-poller.timer septa-archiver.timer
   echo "Timers enabled. State must be populated before this is representative."
 else
