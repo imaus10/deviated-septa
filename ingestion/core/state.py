@@ -104,7 +104,7 @@ class ObservationsDB:
             self.conn.close()
             raise RuntimeError(
                 f"observations primary key is {pk}, expected {OBSERVATIONS_PK} — "
-                "run ingestion/scripts/migrate_observations_pk.py offline first"
+                "refusing unsupported legacy observations store"
             )
 
     def close(self):
