@@ -268,6 +268,7 @@ def test_upload_failure_returns_false_and_keeps_local(monkeypatch, tmp_path):
 def _main_setup(monkeypatch, tmp_path, days, state_service_date):
     monkeypatch.setattr(archiver, "STATE_DIR", tmp_path)
     monkeypatch.setenv("S3_BUCKET", "deviated-septa-dev")
+    monkeypatch.setattr(archiver.metrics, "put_metrics", lambda *a, **k: True)
     db = _db_with_days(tmp_path, days, name="observations.db")
     db.close()
     (tmp_path / "state.json").write_text(
@@ -319,6 +320,12 @@ def test_main_skips_prune_when_archive_fails(monkeypatch, tmp_path):
         ["2026-08-01", "2026-09-10"],
         "2026-09-10",
     )
+    published = []
+    monkeypatch.setattr(
+        archiver.metrics,
+        "put_metrics",
+        lambda values: published.append(values) or True,
+    )
     monkeypatch.setattr(archiver, "_archive_elapsed_dates", lambda *a, **k: False)
     monkeypatch.setattr(archiver, "_backup_snapshots", lambda *a, **k: True)
     monkeypatch.setattr(
@@ -327,9 +334,18 @@ def test_main_skips_prune_when_archive_fails(monkeypatch, tmp_path):
 
     archiver.main()
 
+    assert published == []
+
 
 def test_main_skips_prune_when_aged_out_date_is_not_quiet(monkeypatch, tmp_path):
     monkeypatch.setattr(archiver, "STATE_DIR", tmp_path)
+    published = []
+    monkeypatch.setattr(
+        archiver.metrics,
+        "put_metrics",
+        lambda values: published.append(values) or True,
+    )
+    monkeypatch.setattr(archiver.s3, "upload", lambda *a, **k: True)
     db = ObservationsDB(tmp_path / "observations.db")
     db.upsert(
         [
@@ -348,6 +364,8 @@ def test_main_skips_prune_when_aged_out_date_is_not_quiet(monkeypatch, tmp_path)
     )
 
     archiver.main()
+
+    assert published == [{"ArchiverSuccess": 1}]
 
 
 def test_main_uses_newest_store_date_when_state_is_stale(monkeypatch, tmp_path):
@@ -383,6 +401,16 @@ def test_main_uses_newest_store_date_when_state_is_stale(monkeypatch, tmp_path):
 
 def test_main_no_data_is_noop(monkeypatch, tmp_path):
     monkeypatch.setattr(archiver, "STATE_DIR", tmp_path)
+    published = []
+    uploaded = []
+    monkeypatch.setattr(
+        archiver.metrics,
+        "put_metrics",
+        lambda values: published.append(values) or True,
+    )
+    monkeypatch.setattr(
+        archiver.s3, "upload", lambda key, path, **meta: uploaded.append(key) or True
+    )
     db = ObservationsDB(tmp_path / "observations.db")
     db.close()
     monkeypatch.setattr(
@@ -390,6 +418,10 @@ def test_main_no_data_is_noop(monkeypatch, tmp_path):
     )
 
     archiver.main()
+
+    assert published == [{"ArchiverSuccess": 1}]
+    assert uploaded == []
+    assert not (tmp_path / "archiver-heartbeat.json").exists()
 
 
 def test_main_writes_and_uploads_baseline_after_prune(monkeypatch, tmp_path):
@@ -735,3 +767,16 @@ def test_main_snapshots_even_when_archive_fails(monkeypatch, tmp_path):
     archiver.main()
 
     assert events == ["archive", "snapshot"]
+
+
+def test_record_success_publishes_metric(monkeypatch):
+    published = []
+    monkeypatch.setattr(
+        archiver.metrics,
+        "put_metrics",
+        lambda values: published.append(values) or True,
+    )
+
+    archiver._record_success()
+
+    assert published == [{"ArchiverSuccess": 1}]

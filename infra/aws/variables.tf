@@ -26,7 +26,7 @@ variable "github_repository" {
 }
 
 variable "alert_email" {
-  description = "Email address for AWS billing budget alerts"
+  description = "Email address for AWS budget and reliability alerts"
   type        = string
 }
 

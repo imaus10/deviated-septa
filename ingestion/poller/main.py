@@ -24,11 +24,12 @@ import time
 from datetime import datetime, timezone
 
 import core.archive_io as archive_io
+import core.metrics as metrics
 import core.s3 as s3
 from core.constants import EASTERN
 from core.config import DATA_DIR, STATIC_DB, STATE_DIR
 from core.rollup import build_current, write_json
-from core.state import ObservationsDB, save_state
+from core.state import ObservationsDB, load_state, save_state
 
 import poller.gtfs_rt as gtfs_rt
 import poller.gtfs_static as gtfs_static
@@ -44,6 +45,38 @@ def _log_time(label, elapsed):
 
 def _eastern_today() -> str:
     return datetime.now(EASTERN).date().isoformat()
+
+
+def _write_heartbeat(
+    status: str,
+    *,
+    service_date=None,
+    rows: int = 0,
+    active_trips: int = 0,
+    in_scope_trips: int = 0,
+    matched_trips: int = 0,
+    feed_age_seconds=None,
+    duration_seconds=None,
+) -> None:
+    heartbeat = {
+        "ts": int(time.time()),
+        "service_date": service_date,
+        "status": status,
+        "rows": rows,
+        "active_trips": active_trips,
+        "in_scope_trips": in_scope_trips,
+        "matched_trips": matched_trips,
+        "feed_age_seconds": feed_age_seconds,
+        "duration_seconds": (
+            round(duration_seconds, 3) if duration_seconds is not None else None
+        ),
+    }
+    try:
+        path = STATE_DIR / "heartbeat.json"
+        write_json(heartbeat, path)
+        s3.upload("state/heartbeat.json", path)
+    except Exception as e:
+        print(f"  [heartbeat] write failed: {e}", flush=True)
 
 
 def _resolve_current_service_date(present, db) -> str:
@@ -110,6 +143,12 @@ def main():
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     db = None
     static = None
+    rows = []
+    active_trips = set()
+    in_scope = set()
+    matched = set()
+    current_service_date = None
+    feed_age_seconds = None
     try:
         db = ObservationsDB(STATE_DIR / "observations.db")
 
@@ -132,6 +171,13 @@ def main():
             # cycle cleanly: the store and current.json are untouched, so the
             # dashboard keeps serving the last good rollup. Next tick retries.
             print(f"  [rt] {e} — skipping this cycle", flush=True)
+            duration = time.perf_counter() - t0
+            _write_heartbeat(
+                "feed_unavailable",
+                service_date=load_state(str(STATE_DIR)).get("service_date"),
+                duration_seconds=duration,
+            )
+            _log_time("total", duration)
             return
         _log_time("fetch + parse", time.perf_counter() - t2)
 
@@ -142,6 +188,13 @@ def main():
             and e.trip_update.trip.schedule_relationship
             != gtfs_rt.gtfs_realtime_pb2.TripDescriptor.CANCELED
         }
+        in_scope = {
+            trip_id
+            for trip_id in active_trips
+            if static.route_for_trip(trip_id) is not None
+        }
+        if feed.header.timestamp > 0:
+            feed_age_seconds = int(time.time() - feed.header.timestamp)
 
         # 3. Extract observations and enrich with route/stop ids + category
         t3 = time.perf_counter()
@@ -212,12 +265,37 @@ def main():
         # local current.json stays raw (source of truth). mtime=0 -> deterministic.
         gz_path = STATE_DIR / "current.json.gz"
         gz_path.write_bytes(gzip.compress((STATE_DIR / "current.json").read_bytes(), mtime=0))
-        s3.upload("public/current.json", gz_path,
-                  cache_control=CURRENT_CACHE_CONTROL, content_encoding="gzip")
+        upload_ok = s3.upload(
+            "public/current.json",
+            gz_path,
+            cache_control=CURRENT_CACHE_CONTROL,
+            content_encoding="gzip",
+        )
         gz_path.unlink()
         _log_time("upload", time.perf_counter() - t)
 
         save_state(str(STATE_DIR), current_service_date, datetime.now(timezone.utc).timestamp())
+        duration = time.perf_counter() - t0
+        heartbeat = {
+            "service_date": current_service_date,
+            "rows": len(rows),
+            "active_trips": len(active_trips),
+            "in_scope_trips": len(in_scope),
+            "matched_trips": len(matched),
+            "feed_age_seconds": feed_age_seconds,
+            "duration_seconds": duration,
+        }
+        if upload_ok:
+            _write_heartbeat("ok", **heartbeat)
+            metric_values = {
+                "PollerSuccess": 1,
+                "CycleDurationSeconds": duration,
+            }
+            if feed_age_seconds is not None:
+                metric_values["FeedAgeSeconds"] = feed_age_seconds
+            metrics.put_metrics(metric_values)
+        else:
+            _write_heartbeat("upload_failed", **heartbeat)
     finally:
         if db is not None:
             db.close()

@@ -164,6 +164,7 @@ SYSTEMD_UNITS=(
   septa-poller.timer
   septa-archiver.service
   septa-archiver.timer
+  septa-notify@.service
 )
 for unit in "${SYSTEMD_UNITS[@]}"; do
   [[ -f "$SYSTEMD_SRC/$unit" ]] || die "missing systemd unit: $SYSTEMD_SRC/$unit"
@@ -255,6 +256,7 @@ install -m 0644 \
   "$SYSTEMD_SRC/septa-poller.timer" \
   "$SYSTEMD_SRC/septa-archiver.service" \
   "$SYSTEMD_SRC/septa-archiver.timer" \
+  "$SYSTEMD_SRC/septa-notify@.service" \
   "$SERVICE_DIR/"
 install -m 0644 "$LOGROTATE_SRC/septa" /etc/logrotate.d/septa
 systemctl daemon-reload

@@ -147,8 +147,9 @@ Frontend reads root `.env` via Vite's `envDir: '..'`. `VITE_PUBLIC_URL` is the S
 
 - OpenTofu in `infra/digitalocean/` provisions the droplet, firewall, cloud-init host prep, and
   the public CI deploy key.
-- Droplet: `septa-poller-{dev|prod}`, Ubuntu 24.04 x86_64, `nyc3`, `s-1vcpu-1gb`; enable weekly
-  backups at apply time.
+- Droplet: `septa-poller-{dev|prod}`, Ubuntu 24.04 x86_64, `nyc3`, `s-1vcpu-1gb`; weekly
+  backups are off by default (the droplet is reproducible from cloud-init + S3; pass
+  `-var enable_backups=true` only for the ~20% add-on).
 - Releases: `/opt/septa/releases/<sha>`; `/opt/septa/current` is the active symlink. A deploy
   takes effect on the next timer tick.
 - State/data: `/var/lib/septa/state` and `/var/lib/septa/data`; env: `/etc/septa/septa.env`

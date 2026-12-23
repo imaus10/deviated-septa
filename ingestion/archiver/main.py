@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 from itertools import chain
 
 import core.archive_io as archive_io
+import core.metrics as metrics
 import core.s3 as s3
 from core.constants import (
     ARCHIVE_QUIET_WINDOW_MINUTES,
@@ -30,6 +31,11 @@ from core.state import ObservationsDB, load_state
 
 def _log_time(label, elapsed):
     print(f"  [{label}] {elapsed:.1f}s", flush=True)
+
+
+def _record_success() -> None:
+    """Publish ArchiverSuccess=1."""
+    metrics.put_metrics({"ArchiverSuccess": 1})
 
 
 def _archive_elapsed_dates(
@@ -285,6 +291,7 @@ def main():
         store_dates = db.store_dates()
         if not store_dates:
             print("  no observations — nothing to archive", flush=True)
+            _record_success()
             return
 
         state_service_date = load_state(str(STATE_DIR)).get("service_date")
@@ -317,6 +324,7 @@ def main():
                 f"  [prune] {blocked} is still updating — skipping prune",
                 flush=True,
             )
+            _record_success()
             return
 
         window_low = date.fromisoformat(current_service_date) - timedelta(days=6)
@@ -356,6 +364,7 @@ def main():
                 STATE_DIR / "daily" / f"{service_date}.json",
             )
         _log_time("daily refresh", time.perf_counter() - t)
+        _record_success()
     finally:
         if db is not None:
             db.close()

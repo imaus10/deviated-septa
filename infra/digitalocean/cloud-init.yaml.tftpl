@@ -48,6 +48,10 @@ write_files:
     permissions: '0644'
     encoding: b64
     content: ${archiver_timer_b64}
+  - path: /opt/septa/bootstrap/systemd/septa-notify@.service
+    permissions: '0644'
+    encoding: b64
+    content: ${septa_notify_service_b64}
   - path: /opt/septa/bootstrap/deploy.pub
     permissions: '0644'
     encoding: b64

@@ -29,3 +29,8 @@ output "septa_poller_secret_access_key" {
   value       = aws_iam_access_key.septa_poller.secret
   sensitive   = true
 }
+
+output "sns_topic_arn" {
+  description = "Prod SNS alerts topic ARN (empty in dev)"
+  value       = try(aws_sns_topic.alerts[0].arn, "")
+}

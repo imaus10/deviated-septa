@@ -240,6 +240,32 @@ resource "aws_iam_user_policy" "septa_poller" {
   })
 }
 
+resource "aws_iam_user_policy" "septa_poller_monitoring" {
+  count = local.monitoring_enabled
+  name  = "deviated-septa-prod-monitoring"
+  user  = aws_iam_user.septa_poller.name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["sns:Publish"]
+        Resource = local.sns_topic_arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["cloudwatch:PutMetricData"]
+        Resource = "*"
+        Condition = {
+          StringEquals = {
+            "cloudwatch:namespace" = "DeviatedSepta"
+          }
+        }
+      },
+    ]
+  })
+}
+
 resource "aws_iam_access_key" "septa_poller" {
   user = aws_iam_user.septa_poller.name
 }

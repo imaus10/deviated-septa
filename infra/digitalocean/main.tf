@@ -15,6 +15,7 @@ locals {
     poller_timer_b64         = base64encode(file("${path.module}/systemd/septa-poller.timer"))
     archiver_service_b64     = base64encode(file("${path.module}/systemd/septa-archiver.service"))
     archiver_timer_b64       = base64encode(file("${path.module}/systemd/septa-archiver.timer"))
+    septa_notify_service_b64 = base64encode(file("${path.module}/systemd/septa-notify@.service"))
     deploy_public_key_b64    = base64encode(format("%s\n", trimspace(var.deploy_public_key)))
   })
 }
@@ -35,6 +36,10 @@ resource "digitalocean_droplet" "poller" {
   ipv6       = false
   user_data  = local.cloud_init
   tags       = local.tags
+
+  lifecycle {
+    ignore_changes = [user_data]
+  }
 }
 
 resource "digitalocean_firewall" "poller" {

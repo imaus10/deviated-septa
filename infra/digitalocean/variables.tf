@@ -68,3 +68,8 @@ variable "enable_monitoring" {
   type        = bool
   default     = true
 }
+
+variable "alert_email" {
+  description = "Email address for DigitalOcean resource alerts"
+  type        = string
+}

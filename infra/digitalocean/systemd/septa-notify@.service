@@ -1,0 +1,13 @@
+[Unit]
+Description=Deviated SEPTA failure notification for %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/septa/current/ingestion
+EnvironmentFile=/etc/septa/septa.env
+Environment=SEPTA_STATE_DIR=/var/lib/septa/state
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/septa/current/ingestion/.venv/bin/python /opt/septa/current/ingestion/scripts/notify_failure.py --unit %i
