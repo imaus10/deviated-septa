@@ -17,8 +17,8 @@ import pyarrow.fs as pa_fs
 import core.config as config
 from core.constants import AWS_REGION
 
-# Safe-ish timeouts for ranged parquet reads over the Pi's flaky WiFi: a stuck
-# request fails fast instead of hanging a cron/restore path indefinitely.
+# Safe-ish timeouts for ranged parquet reads over unreliable networks: a stuck
+# request fails fast instead of hanging a restore path indefinitely.
 FS_CONNECT_TIMEOUT = 10.0
 FS_REQUEST_TIMEOUT = 120.0
 

@@ -82,7 +82,7 @@ single service date. To repair a single missing daily chronicle entry, use
 
 ## 5. Production poller (DigitalOcean)
 
-After cutover, production runs on a DigitalOcean droplet; AWS S3 remains the data/release store.
+Production runs on a DigitalOcean droplet; AWS S3 remains the data/release store.
 
 - Provision with OpenTofu in `infra/digitalocean/`. Cloud-init installs host packages, the
   restricted `deploy` user/key, deploy scripts, systemd units, and `/var/lib/septa` directories.
@@ -91,14 +91,9 @@ After cutover, production runs on a DigitalOcean droplet; AWS S3 remains the dat
 - Host paths: releases in `/opt/septa/releases/<sha>`, active symlink `/opt/septa/current`,
   state/data in `/var/lib/septa/{state,data}`.
 - Timers: poller every minute, archiver hourly at `:30`. `deploy` does not enable timers;
-  `activate` does after cutover verification.
+  `activate` enables them after env/release verification.
 - Logs/timing: `journalctl -u septa-poller -u septa-archiver`; `/var/log/septa/*.time`
   (daily rotation, 14 kept, 10M max).
-- Cutover: `infra/digitalocean/cutover.py` stops the Pi, snapshots/transfers state, smoke-tests
-  the droplet, and activates timers. Never run `restore_state` after copying Pi state.
-
-The Raspberry Pi is legacy/cutover rollback only. Cutover stops and disables its cron; keep the
-Pi state intact for immediate rollback, not as a long-term backup.
 
 ---
 

@@ -95,7 +95,7 @@ class ObservationsDB:
         self.conn = sqlite3.connect(self.db_path, timeout=60)
         self.conn.execute("PRAGMA journal_mode=WAL")
         # NORMAL = WAL-safe, no fsync per commit (recent commits may be lost on a
-        # hard power failure, but not corrupted) — much faster on the Pi's SD.
+        # hard power failure, but not corrupted) — much faster on slower storage.
         self.conn.execute("PRAGMA synchronous=NORMAL")
         self.conn.executescript(SCHEMA)
         self.conn.commit()
